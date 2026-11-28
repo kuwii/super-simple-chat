@@ -71,9 +71,9 @@ inputs.super-simple-chat.url = "github:kuwii/super-simple-chat";
 
 # configuration.nix
 {
-  imports = [ inputs.super-simple-chat.nixosModules.superSimpleChat ];
+  imports = [ inputs.super-simple-chat.nixosModules.super-simple-chat ];
 
-  services.superSimpleChat = {
+  services.super-simple-chat = {
     enable = true;
     port = 9998; # 可选，默认 9998
   };

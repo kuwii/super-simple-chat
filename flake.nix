@@ -4,8 +4,8 @@
 #   inputs.super-simple-chat.url = "github:kuwii/super-simple-chat"; # 或 "path:./super-simple-chat"
 #   home.packages = [ inputs.super-simple-chat.packages.${system}.default ];
 # NixOS 上以 systemd 服务常驻运行：
-#   imports = [ inputs.super-simple-chat.nixosModules.superSimpleChat ];
-#   services.superSimpleChat.enable = true;
+#   imports = [ inputs.super-simple-chat.nixosModules.super-simple-chat ];
+#   services.super-simple-chat.enable = true;
 # 本地开发：nix build . # 然后 ./result/bin/super-simple-chat
 
 {
@@ -41,10 +41,10 @@
 
       # NixOS 模块：把静态文件服务注册为 systemd 服务。
       # 模块与目标系统无关（包引用在求值期由 config.nixpkgs.system 决定），故不随系统嵌套
-      nixosModules.superSimpleChat =
+      nixosModules.super-simple-chat =
         { config, lib, ... }:
         {
-          options.services.superSimpleChat = lib.mkOption {
+          options.services.super-simple-chat = lib.mkOption {
             type = lib.types.submodule {
               options.enable = lib.mkEnableOption "super-simple-chat systemd service";
               options.port = lib.mkOption {
@@ -57,14 +57,14 @@
             description = "以 systemd 服务形式运行 super-simple-chat 静态文件服务器。";
           };
 
-          config = lib.mkIf config.services.superSimpleChat.enable {
+          config = lib.mkIf config.services.super-simple-chat.enable {
             systemd.services.super-simple-chat = {
               description = "Super Simple Chat static file server";
               after = [ "network.target" ];
               wantedBy = [ "multi-user.target" ];
               serviceConfig = {
                 ExecStart =
-                  "${lib.getExe self.packages.${config.nixpkgs.system}.super-simple-chat} --port ${toString config.services.superSimpleChat.port}";
+                  "${lib.getExe self.packages.${config.nixpkgs.system}.super-simple-chat} --port ${toString config.services.super-simple-chat.port}";
                 # 站点是只读静态文件，服务自身无任何状态 → 动态用户即可
                 DynamicUser = true;
                 Restart = "on-failure";
