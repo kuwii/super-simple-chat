@@ -12,11 +12,15 @@
   description = "超轻量级纯静态聊天工具（super-simple-chat）";
 
   inputs = {
-    # 锁定的 nixpkgs 版本（见 flake.lock），保证包的可复现构建
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
+    # 锁定的 nixpkgs unstable 版本（见 flake.lock），保证包的可复现构建
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+    # nixpkgs unstable 已不再支持 Intel macOS，x86_64-darwin 包改用
+    # 最后一个仍支持它的 Darwin 发行分支
+    nixpkgs-darwin-x64.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
   };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, nixpkgs-darwin-x64 }:
     let
       systems = [
         "x86_64-linux"
@@ -24,11 +28,12 @@
         "x86_64-darwin"
         "aarch64-darwin"
       ];
+      nixpkgsFor = system: if system == "x86_64-darwin" then nixpkgs-darwin-x64 else nixpkgs;
     in
     {
       packages = nixpkgs.lib.genAttrs systems (system:
         let
-          pkgs = nixpkgs.legacyPackages.${system};
+          pkgs = (nixpkgsFor system).legacyPackages.${system};
         in
         {
           # 把 flake 自身作为源码传入：nix 直接用 flake fetcher 取回的那份源码
