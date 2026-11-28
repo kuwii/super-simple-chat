@@ -49,7 +49,7 @@
               options.enable = lib.mkEnableOption "super-simple-chat systemd service";
               options.port = lib.mkOption {
                 type = lib.types.port;
-                default = 8000;
+                default = 9998;
                 description = "监听端口（服务固定绑定 127.0.0.1）";
               };
             };

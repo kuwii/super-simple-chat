@@ -6,7 +6,7 @@
 
 set -euo pipefail
 
-DEFAULT_PORT=8000
+DEFAULT_PORT=9998
 
 usage() {
     cat <<'EOF'
@@ -15,7 +15,7 @@ Usage: super-simple-chat [options]
 Serve the project's app/ directory as a local static file server.
 
 Options:
-  --port PORT   Port to listen on (default: 8000)
+  --port PORT   Port to listen on (default: 9998)
   -h, --help    Show this help
 
 The server binds to 127.0.0.1 (loopback only) by default.

@@ -29,23 +29,23 @@ git push → enable Pages in the repository settings → point it at the app/ di
 
 ### Option 3: local static server
 
-Easiest option: run the bundled launcher script from the project root. It auto-detects an available backend (Python `http.server` preferred, `npx` as fallback), serves `app/` on port 8000 (change with `--port`, e.g. `./bin/super-simple-chat --port 3000`), and refuses to start if the port is already in use. It also works from any working directory (e.g. after symlinking it into `~/.local/bin`):
+Easiest option: run the bundled launcher script from the project root. It auto-detects an available backend (Python `http.server` preferred, `npx` as fallback), serves `app/` on port 9998 (change with `--port`, e.g. `./bin/super-simple-chat --port 3000`), and refuses to start if the port is already in use. It also works from any working directory (e.g. after symlinking it into `~/.local/bin`):
 
 ```bash
 ./bin/super-simple-chat
 ```
 
-Then visit `http://localhost:8000` in your browser.
+Then visit `http://localhost:9998` in your browser.
 
 Alternatively, serve `app/` as the static site root manually from the project root:
 
 ```powershell
-python -m http.server 8000 --directory app
+python -m http.server 9998 --directory app
 # or
 npx serve app
 ```
 
-Then visit `http://localhost:8000` in your browser (`npx serve` defaults to `http://localhost:3000`).
+Then visit `http://localhost:9998` in your browser (`npx serve` defaults to `http://localhost:3000`).
 
 ### Option 4: Nix package
 
@@ -59,7 +59,7 @@ inputs.super-simple-chat.url = "github:kuwii/super-simple-chat"; # "path:./super
 home.packages = [ inputs.super-simple-chat.packages.${system}.default ];
 ```
 
-Then run `super-simple-chat` (optionally with `--port`) and visit `http://localhost:8000`. One-off run without installing: `nix run github:kuwii/super-simple-chat`.
+Then run `super-simple-chat` (optionally with `--port`) and visit `http://localhost:9998`. One-off run without installing: `nix run github:kuwii/super-simple-chat`.
 
 ### Option 5: NixOS systemd service
 
@@ -75,7 +75,7 @@ inputs.super-simple-chat.url = "github:kuwii/super-simple-chat";
 
   services.superSimpleChat = {
     enable = true;
-    port = 8000; # optional, defaults to 8000
+    port = 9998; # optional, defaults to 9998
   };
 }
 ```

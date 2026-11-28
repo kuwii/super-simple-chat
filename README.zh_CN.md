@@ -29,23 +29,23 @@ git push → 在仓库设置中开启 Pages → 指定 app/ 目录
 
 ### 方式三：本地静态服务器
 
-最简单的方式：在项目根目录下运行自带的启动脚本。它会自动探测可用的后端（优先 Python `http.server`，否则改用 `npx`），在 8000 端口上托管 `app/` 目录（可用 `--port` 修改，如 `./bin/super-simple-chat --port 3000`），端口被占用时拒绝启动；从任意工作目录调用均可（例如软链接到 `~/.local/bin` 之后）：
+最简单的方式：在项目根目录下运行自带的启动脚本。它会自动探测可用的后端（优先 Python `http.server`，否则改用 `npx`），在 9998 端口上托管 `app/` 目录（可用 `--port` 修改，如 `./bin/super-simple-chat --port 3000`），端口被占用时拒绝启动；从任意工作目录调用均可（例如软链接到 `~/.local/bin` 之后）：
 
 ```bash
 ./bin/super-simple-chat
 ```
 
-然后在浏览器中访问 `http://localhost:8000`。
+然后在浏览器中访问 `http://localhost:9998`。
 
 也可以手动在项目根目录下，将 `app/` 作为静态站点根：
 
 ```powershell
-python -m http.server 8000 --directory app
+python -m http.server 9998 --directory app
 # 或
 npx serve app
 ```
 
-然后在浏览器中访问 `http://localhost:8000`（`npx serve` 默认为 `http://localhost:3000`）。
+然后在浏览器中访问 `http://localhost:9998`（`npx serve` 默认为 `http://localhost:3000`）。
 
 ### 方式四：Nix 包
 
@@ -59,7 +59,7 @@ inputs.super-simple-chat.url = "github:kuwii/super-simple-chat"; # 本地开发�
 home.packages = [ inputs.super-simple-chat.packages.${system}.default ];
 ```
 
-然后运行 `super-simple-chat`（可用 `--port` 修改端口）并访问 `http://localhost:8000`。不安装、一次性运行：`nix run github:kuwii/super-simple-chat`。
+然后运行 `super-simple-chat`（可用 `--port` 修改端口）并访问 `http://localhost:9998`。不安装、一次性运行：`nix run github:kuwii/super-simple-chat`。
 
 ### 方式五：NixOS systemd 服务
 
@@ -75,7 +75,7 @@ inputs.super-simple-chat.url = "github:kuwii/super-simple-chat";
 
   services.superSimpleChat = {
     enable = true;
-    port = 8000; # 可选，默认 8000
+    port = 9998; # 可选，默认 9998
   };
 }
 ```
