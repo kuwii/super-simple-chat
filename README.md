@@ -47,6 +47,20 @@ npx serve app
 
 Then visit `http://localhost:8000` in your browser (`npx serve` defaults to `http://localhost:3000`).
 
+### Option 4: Nix package
+
+The repository is a Nix flake: the static site and the launcher are packaged together with a pre-wired Nix-provided Python 3, so it runs even on systems without Python. Reference it from your flake:
+
+```nix
+# flake.nix
+inputs.super-simple-chat.url = "github:kuwii/super-simple-chat"; # "path:./super-simple-chat" works for local development
+
+# NixOS (environment.systemPackages) or home-manager:
+home.packages = [ inputs.super-simple-chat.packages.${system}.default ];
+```
+
+Then run `super-simple-chat` (optionally with `--port`) and visit `http://localhost:8000`. One-off run without installing: `nix run github:kuwii/super-simple-chat`.
+
 ## Usage
 
 1. **First-run setup**: on first open, fill in the API Endpoint, the model name and the API Key (may be left empty for local endpoints without a key); the label is optional (defaults to the model name). The context window size (digits only, empty = default 131072 = 128K) and "Supports image input" live under "Advanced options" (collapsed by default — just leave them at the defaults), then click "Save and start"

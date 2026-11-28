@@ -1,2 +1,6 @@
 .pi/
 .playwright-mcp/
+
+# nix 本地构建产物（nix build 的输出链接与临时构建目录）
+result
+.nix-build/

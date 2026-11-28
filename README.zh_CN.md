@@ -47,6 +47,20 @@ npx serve app
 
 然后在浏览器中访问 `http://localhost:8000`（`npx serve` 默认为 `http://localhost:3000`）。
 
+### 方式四：Nix 包
+
+本仓库是一个 Nix flake：静态站点与启动脚本打包在一起，并预先接好了 Nix 自带的 Python 3，在没有 Python 的系统上也能直接运行。在你的 flake 中引用：
+
+```nix
+# flake.nix
+inputs.super-simple-chat.url = "github:kuwii/super-simple-chat"; # 本地开发可用 "path:./super-simple-chat"
+
+# NixOS（environment.systemPackages）或 home-manager（home.packages）：
+home.packages = [ inputs.super-simple-chat.packages.${system}.default ];
+```
+
+然后运行 `super-simple-chat`（可用 `--port` 修改端口）并访问 `http://localhost:8000`。不安装、一次性运行：`nix run github:kuwii/super-simple-chat`。
+
 ## 使用
 
 1. **首次引导**：打开页面后填写 API Endpoint、模型名称与 API Key（本地端点无 key 时可留空）；标签可选（默认用模型名）。上下文窗口大小（纯数字，留空 = 缺省 131072 = 128K）与「支持图片输入」位于「高级选项」（默认折叠——直接保留缺省值即可），点击「保存并开始」
