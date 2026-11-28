@@ -61,6 +61,27 @@ home.packages = [ inputs.super-simple-chat.packages.${system}.default ];
 
 Then run `super-simple-chat` (optionally with `--port`) and visit `http://localhost:8000`. One-off run without installing: `nix run github:kuwii/super-simple-chat`.
 
+### Option 5: NixOS systemd service
+
+On NixOS, the flake also provides a module that runs the server as a persistent system service:
+
+```nix
+# flake.nix
+inputs.super-simple-chat.url = "github:kuwii/super-simple-chat";
+
+# configuration.nix
+{
+  imports = [ inputs.super-simple-chat.nixosModules.superSimpleChat ];
+
+  services.superSimpleChat = {
+    enable = true;
+    port = 8000; # optional, defaults to 8000
+  };
+}
+```
+
+The service binds to `127.0.0.1` (loopback only). Manage it with `systemctl status|start|stop super-simple-chat`.
+
 ## Usage
 
 1. **First-run setup**: on first open, fill in the API Endpoint, the model name and the API Key (may be left empty for local endpoints without a key); the label is optional (defaults to the model name). The context window size (digits only, empty = default 131072 = 128K) and "Supports image input" live under "Advanced options" (collapsed by default — just leave them at the defaults), then click "Save and start"

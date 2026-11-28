@@ -61,6 +61,27 @@ home.packages = [ inputs.super-simple-chat.packages.${system}.default ];
 
 然后运行 `super-simple-chat`（可用 `--port` 修改端口）并访问 `http://localhost:8000`。不安装、一次性运行：`nix run github:kuwii/super-simple-chat`。
 
+### 方式五：NixOS systemd 服务
+
+在 NixOS 上，flake 另提供一个模块，可把服务器注册为常驻系统服务：
+
+```nix
+# flake.nix
+inputs.super-simple-chat.url = "github:kuwii/super-simple-chat";
+
+# configuration.nix
+{
+  imports = [ inputs.super-simple-chat.nixosModules.superSimpleChat ];
+
+  services.superSimpleChat = {
+    enable = true;
+    port = 8000; # 可选，默认 8000
+  };
+}
+```
+
+服务固定绑定 `127.0.0.1`（仅本机访问）；用 `systemctl status|start|stop super-simple-chat` 管理。
+
 ## 使用
 
 1. **首次引导**：打开页面后填写 API Endpoint、模型名称与 API Key（本地端点无 key 时可留空）；标签可选（默认用模型名）。上下文窗口大小（纯数字，留空 = 缺省 131072 = 128K）与「支持图片输入」位于「高级选项」（默认折叠——直接保留缺省值即可），点击「保存并开始」
