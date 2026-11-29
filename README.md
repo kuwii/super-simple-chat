@@ -12,6 +12,7 @@ An ultra-lightweight, purely static web chat tool: no build, no dependencies, no
 - **Zero dependencies**: no external libraries or frameworks (even the Markdown renderer is hand-written with zero dependencies), and no backend
 - **Data stays in the browser**: conversations, sessions and model settings are all stored in the browser's local storage (`IndexedDB`) and never leave your device
 - **Per-chat encryption**: lock any chat with a password (AES-256-GCM via the browser's built-in Web Crypto, key derived with PBKDF2); once locked, all of that chat's data (title, messages, images, …) is stored encrypted and can only be opened again with the password — while locked, only the codename you set is visible; the password is never stored and there is no recovery — change it or remove it any time
+- **Export / import chats**: export any chat (even a locked one, without decrypting) to a single portable `.json` file — it contains only the conversation itself with instance-independent IDs, no model/API settings — and import such a file from the sidebar; encrypted chats are exported as ciphertext and are re-imported by entering their password (they are re-encrypted with a fresh key under new local IDs)
 
 ## Quick start
 
@@ -105,6 +106,7 @@ The service binds to `127.0.0.1` (loopback only). Manage it with `systemctl stat
 - Encrypted chats: every message / checkpoint record of the chat is stored as a per-record sealed envelope (AES-256-GCM; the key is derived from the password plus a random per-chat salt via PBKDF2-SHA256 and is held in memory only while the page is open). The chat title is sealed with the same key as well — the on-disk title field stays empty for encrypted chats, so nothing readable is left behind while locked. The session record keeps the salt and a verification ciphertext so the password can be checked, but the password itself is never stored and cannot be recovered — losing it means losing the chat
 - Refreshing the page or restarting the browser loses nothing; clearing browser data erases all records
 - No accounts, no uploads, no third-party services; your conversations are sent only to the API Endpoint you configured yourself
+- Export files (`.json`) contain only the conversation content with instance-independent temporary IDs — never model/API settings, endpoints or keys. Downloading one is the only way data leaves this device, and it only happens when you explicitly export
 - Known limitation: the browser's local storage quota (`IndexedDB`) is far larger than traditional `localStorage` but still finite — delete old sessions in time after many long conversations
 
 ## Prerequisites

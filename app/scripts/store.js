@@ -619,6 +619,39 @@
       encKeys.delete(sessionId); /* 会话已删：内存密钥同步释放 */
     },
 
+    /* ---------- 会话导入 / 导出（原始数据层；文件打包与 ID 解耦见 transfer.js） ---------- */
+
+    /**
+     * 导出用原始读取：会话记录（归一化）+ 该会话全部 messages 原始行。
+     * 不做开封与归一化：明文记录原样返回，加密会话的封套记录以 {enc:1, iv, ct} 密文形态返回
+     *（锁定态即可读取，导出无需解密）；不读 message-cache（进行中流不属于导出范围）。
+     * @param {string} sessionId 会话 id
+     * @returns {Promise<{session: object, messages: Array<object>}|null>} 会话不存在或记录非法时返回 null
+     */
+    exportSessionRaw: async function (sessionId) {
+      var session = normalizeSession(await roGet(STORE_SESSIONS, sessionId));
+      if (!session) return null;
+      var rows = await roGetAll(STORE_MESSAGES, sessionRange(sessionId));
+      return { session: session, messages: rows };
+    },
+
+    /**
+     * 导入写入：会话记录 + 全部消息节点（明文），单事务原子。
+     * 节点须含 root 占位且 id / 树指针已由调用方生成挂好；新会话必为明文
+     *（加密会话由调用方随后经既有 encryptSession 路径重新加密）。
+     * @param {object} session 新会话记录 { id, title, createdAt, updatedAt, rootId, leafId }
+     * @param {Array<object>} nodes 全部消息节点（明文，含 root 占位）
+     * @returns {Promise<void>}
+     */
+    importSession: async function (session, nodes) {
+      await withTx([STORE_SESSIONS, STORE_MESSAGES], async function (os) {
+        await putReq(os[STORE_SESSIONS], session);
+        for (var i = 0; i < nodes.length; i++) {
+          await putReq(os[STORE_MESSAGES], nodes[i]);
+        }
+      });
+    },
+
     /* ---------- 会话加密（逐条加密；密钥内存驻留，见文件头说明） ---------- */
 
     /**

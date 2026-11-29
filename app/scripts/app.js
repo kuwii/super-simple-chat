@@ -75,6 +75,10 @@
       onSwitchSession: App.switchSession,
       onDeleteSession: App.deleteSession,
       onSessionLock: App.sessionLock,
+      onExportSession: App.exportSession,
+      onImportFile: App.importFile,
+      onImportPasswordSubmit: App.importPasswordSubmit,
+      onImportCancel: App.importCancel,
       onUnlockSubmit: App.unlockSubmit,
       onLockSubmit: App.lockModalSubmit,
       onRemoveLock: App.removeLock,
@@ -483,7 +487,7 @@
    * @returns {void}
    */
   App.newSession = function () {
-    if (state.streaming) return;
+    if (state.streaming || importBusy) return;
     if (!confirmDiscardEditing()) return;
     createSessionRecord();
     SSC.UI.setSessions(state.sessions, state.activeSessionId);
@@ -502,7 +506,7 @@
    * @returns {void}
    */
   App.switchSession = function (id) {
-    if (state.streaming || id === state.activeSessionId) return;
+    if (state.streaming || importBusy || id === state.activeSessionId) return;
     if (!confirmDiscardEditing()) return;
     state.activeSessionId = id;
     saveActiveSession();
@@ -518,7 +522,7 @@
    * @returns {void}
    */
   App.deleteSession = function (id) {
-    if (state.streaming) return;
+    if (state.streaming || importBusy) return;
     var idx = -1;
     for (var i = 0; i < state.sessions.length; i++) {
       if (state.sessions[i].id === id) { idx = i; break; }
@@ -646,7 +650,7 @@
    * @returns {void}
    */
   App.sessionLock = function (id) {
-    if (state.dbBroken) return;
+    if (state.dbBroken || importBusy) return;
     var s = null;
     for (var i = 0; i < state.sessions.length; i++) {
       if (state.sessions[i].id === id) { s = state.sessions[i]; break; }
@@ -771,6 +775,251 @@
    */
   App.closeLockModal = function () {
     SSC.UI.closeLockModal();
+  };
+
+  /* ---------- 会话导入 / 导出（SSC.Transfer 负责文件打包与 ID 解耦；本层负责编排与落盘） ---------- */
+
+  var importBusy = false;  /* 导入进行中（阻止重入与并发的会话结构操作） */
+  var importCtx = null;    /* 导入上下文：{ queue: Array<object>, idx: number, imported: Array<string>, waiter: {resolve, reject}|null } */
+
+  /**
+   * 导出指定会话：原始读取（锁定态直接读密文，不解密）→ 打包 → 触发下载。
+   * 失败（会话不存在 / 形态不一致等）弹警告；导出全程不改任何数据。
+   * @param {string} id 目标会话 id
+   * @param {string} name 文件名用的显示名（标题 / 暗号，UI 层已回退缺省文案）
+   * @returns {void}
+   */
+  App.exportSession = function (id, name) {
+    if (state.dbBroken) { SSC.UI.showWarning('warnNoDb'); return; }
+    SSC.DB.exportSessionRaw(id).then(function (raw) {
+      if (!raw) { SSC.UI.showWarning('exportFailed'); return; }
+      var file = SSC.Transfer.buildExport(raw);
+      var blob = new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
+      SSC.Transfer.download(blob, SSC.Transfer.makeFileName(name));
+    }).catch(function (e) {
+      console.warn('[ssc] 导出失败：', e);
+      SSC.UI.showWarning('exportFailed');
+    });
+  };
+
+  /**
+   * 导入选中的导出文件：解析/校验 → 按文件顺序逐会话写入；明文会话直接落盘；
+   * 加密会话逐个弹密码弹窗，解密校验通过后按新本地 ID 落盘（明文）
+   * 再经既有 encryptSession 路径以新盐重新加密（导入后即解锁态）。
+   * 密码错误停留弹窗可重试；取消 / 写失败 / 解析失败均停止导入（已成功导入的会话保留）。
+   * 成功后活动指针切到第一个导入的会话并重渲染。
+   * @param {File} file 用户选择的导出文件
+   * @returns {void}
+   */
+  App.importFile = function (file) {
+    if (!file || importBusy || state.streaming || state.dbBroken) return;
+    SSC.Transfer.readText(file)
+      .then(function (text) { return SSC.Transfer.parseFile(text); })
+      .then(function (data) {
+        importBusy = true;
+        importCtx = { queue: data.sessions, idx: 0, imported: [], waiter: null };
+        importNext();
+      })
+      .catch(function (e) {
+        var key = e && e.code === 'unsupportedVersion' ? 'importUnsupportedVersion' : 'importBadFile';
+        SSC.UI.showWarning(key);
+      });
+  };
+
+  /**
+   * 逐个导入：取当前 bundle，明文直接写，加密先等密码弹窗（importCtx.waiter 由
+   * importPasswordSubmit / importCancel 决出）；完成或到队列末尾后收尾。
+   * @returns {void} importCtx 为空（已中止）时直接返回
+   */
+  function importNext() {
+    if (!importCtx) return;
+    if (importCtx.idx >= importCtx.queue.length) { finishImport(); return; }
+    var b = importCtx.queue[importCtx.idx];
+    if (b.encrypted) {
+      SSC.UI.openImportModal();
+      new Promise(function (resolve, reject) {
+        /* 等待弹窗提交/取消；密码错误时 waiter 保持，用户可重试 */
+        importCtx.waiter = { resolve: resolve, reject: reject };
+      }).then(function (r) {
+        if (!importCtx) return; /* 弹窗期间导入已中止：忽略迟到的决出值 */
+        if (r.aborted) { finishImport(); return; }
+        importWrite(b, r.password, r.dec);
+      }).catch(function () { /* 中止路径：不会 reject 到此处，防御性吞掉 */ });
+    } else {
+      importWrite(b, null, null);
+    }
+  }
+
+  /**
+   * 写入单个 bundle（明文或已解密的加密）：新本地 ID + 树指针重映射 → 单事务落盘
+   * （加密会话随后再经 encryptSession 重新加密）；成功后推进队列，失败停止导入并警告。
+   * @param {object} b parseFile 校验后的 bundle
+   * @param {string|null} password 加密 bundle 的密码（明文为 null）
+   * @param {object|null} dec 解密结果 { title, nodes }（明文 bundle 为 null）
+   * @returns {void}
+   */
+  function importWrite(b, password, dec) {
+    writeBundle(b, password, dec).then(function (rec) {
+      if (!importCtx) return;
+      importCtx.imported.push(rec.id);
+      importCtx.idx += 1;
+      importNext();
+    }).catch(function (e) {
+      console.warn('[ssc] 导入失败：', e);
+      var imported = importCtx ? importCtx.imported.slice() : [];
+      importCtx = null; /* 停止导入；已写入会话保留 */
+      importBusy = false;
+      SSC.UI.closeImportModal();
+      SSC.UI.showWarning('importFailed');
+      if (imported.length) activateFirstImported(imported[0]);
+    });
+  }
+
+  /**
+   * 导入收尾（全部成功或中止后调用）：有成功导入的会话时切活动指针到第一个导入的会话、
+   * 刷新侧边栏与解锁状态并重渲染；随后复位 importBusy/importCtx 并关闭弹窗。
+   * @returns {void}
+   */
+  function finishImport() {
+    var imported = importCtx ? importCtx.imported.slice() : [];
+    importCtx = null;
+    importBusy = false;
+    SSC.UI.closeImportModal();
+    if (imported.length) activateFirstImported(imported[0]);
+  }
+
+  /**
+   * 把活动指针切到指定会话并重渲染（导入成功收尾用）。
+   * @param {string} id 目标会话 id（必在 state.sessions 中）
+   * @returns {void}
+   */
+  function activateFirstImported(id) {
+    state.activeSessionId = id;
+    saveActiveSession();
+    syncUnlockUI(); /* 先刷新已解锁集合（导入的加密会话已解锁），setSessions 渲染时即为新状态 */
+    SSC.UI.setSessions(state.sessions, state.activeSessionId);
+    loadActiveSession();
+  }
+
+  /**
+   * 把单个 bundle 按新本地 ID 落盘（含 root 占位；modelId 一律置空——本地模型引用不跨实例），
+   * 并把会话记录推进内存 state.sessions。
+   * 加密包：解密结果 dec.nodes 与 b.messages 按下标一一对应，记录内嵌的导出源内部 ID 经
+   * 「内部 ID → 文件临时 ID → 新本地 ID」两跳重映射树指针（一致性已在 decryptBundle 校验）；
+   * 明文包：记录 ID 即文件临时 ID，一跳直达。
+   * @param {object} b parseFile 校验后的 bundle
+   * @param {string|null} password 加密 bundle 的密码（明文为 null）
+   * @param {object|null} dec 解密结果 { title, nodes }（加密 bundle 非 null；明文 bundle 为 null）
+   * @returns {Promise<object>} 推进内存的会话记录（加密会话为 encryptSession 返回的已开封记录）
+   * @throws 写盘失败 / 加密失败时 reject
+   */
+  function writeBundle(b, password, dec) {
+    var sid = SSC.DB.newId('s');
+    var idMap = {};
+    b.messages.forEach(function (m) { idMap[m.id] = SSC.DB.newId('n'); }); /* 新本地消息 id（临时 ID → 本地 ID） */
+    /* 记录内出现过的 ID → 文件临时 ID（加密包：解密记录内部 ID → 对应条目临时 ID；明文包：恒等） */
+    var ptrMap = {};
+    if (dec) {
+      dec.nodes.forEach(function (n, i) { ptrMap[n.id] = b.messages[i].id; });
+    } else {
+      b.messages.forEach(function (m) { ptrMap[m.id] = m.id; });
+    }
+    var src = dec ? dec.nodes : b.messages;
+    var nodes = src.map(function (m, i) {
+      return {
+        sessionId: sid,
+        id: idMap[b.messages[i].id],
+        parentId: (m.parentId && ptrMap[m.parentId]) ? idMap[ptrMap[m.parentId]] : null,
+        children: (Array.isArray(m.children) ? m.children : [])
+          .filter(function (c) { return ptrMap[c]; })
+          .map(function (c) { return idMap[ptrMap[c]]; }),
+        role: m.role,
+        content: String(m.content == null ? '' : m.content),
+        images: (Array.isArray(m.images) ? m.images : [])
+          .filter(function (x) { return typeof x === 'string' && x.indexOf('data:') === 0; }),
+        thinking: m.role === 'assistant' ? String(m.thinking == null ? '' : m.thinking) : '',
+        error: (m.error == null || m.error === '') ? null : String(m.error),
+        interrupted: m.interrupted ? 1 : 0,
+        createdAt: (typeof m.createdAt === 'number' && isFinite(m.createdAt)) ? m.createdAt : Date.now(),
+        modelId: null,
+        inputTokens: numOrNull(m.inputTokens),
+        outputTokens: numOrNull(m.outputTokens),
+        cachedTokens: numOrNull(m.cachedTokens),
+        ttftMs: numOrNull(m.ttftMs),
+        decodeTps: numOrNull(m.decodeTps)
+      };
+    });
+    var session = {
+      id: sid,
+      title: dec ? dec.title : String(b.title == null ? '' : b.title),
+      createdAt: b.createdAt,
+      updatedAt: b.updatedAt,
+      rootId: idMap[b.rootId],
+      leafId: idMap[b.leafId]
+    };
+    return SSC.DB.importSession(session, nodes).then(function () {
+      if (b.encrypted) {
+        /* 明文写入完成后以新盐重新加密（复用既有加密路径；成功后会话即解锁态） */
+        return SSC.DB.encryptSession(sid, password, b.encrypted.code).then(function (updated) {
+          state.sessions.push(updated);
+          return updated;
+        });
+      }
+      state.sessions.push(session);
+      return session;
+    });
+  }
+
+  /**
+   * 归一化为非负有限数字（token 计数 / 计时可空字段）。与 transfer.js 同规则。
+   * @param {*} v 任意值
+   * @returns {number|null}
+   */
+  function numOrNull(v) {
+    return (typeof v === 'number' && isFinite(v) && v >= 0) ? v : null;
+  }
+
+  /**
+   * 导入弹窗提交：用密码解密校验当前目标 bundle（哨兵 + 逐条）。
+   * 成功：resolve 等待者并关弹窗（随后 importWrite 落盘）；
+   * 密码错误：弹窗内联报错停留（waiter 保持，可重试）；
+   * 其它失败（数据损坏 / 加密材料非法等）：停止导入并警告。
+   * @param {string} password 用户输入的密码（原样，不 trim——与解锁路径同约定）
+   * @returns {void} 无待决弹窗 / 无目标 bundle 时静默返回
+   */
+  App.importPasswordSubmit = function (password) {
+    if (!importBusy || !importCtx || !importCtx.waiter) return;
+    var b = importCtx.queue[importCtx.idx];
+    if (!b || !b.encrypted) return;
+    var waiter = importCtx.waiter;
+    importCtx.waiter = null; /* 防重入：重试由下次 submit 重新驱动 */
+    SSC.Transfer.decryptBundle(b, password).then(function (dec) {
+      importCtx.waiter = null; /* 成功路径：等待者已决出 */
+      SSC.UI.closeImportModal();
+      waiter.resolve({ password: password, dec: dec });
+    }).catch(function (e) {
+      if (e && e.code === 'badPassword') {
+        importCtx.waiter = { resolve: waiter.resolve, reject: waiter.reject }; /* 保持等待，可重试 */
+        SSC.UI.setImportModalError('lockWrongPassword');
+        return;
+      }
+      console.warn('[ssc] 解密导出文件失败：', e);
+      importCtx = null;
+      importBusy = false;
+      SSC.UI.closeImportModal();
+      SSC.UI.showWarning('importFailed');
+    });
+  };
+
+  /**
+   * 导入弹窗取消（取消按钮 / 「×」 / 点遮罩）：停止导入（已导入会话保留）。
+   * @returns {void} 无待决弹窗时静默返回
+   */
+  App.importCancel = function () {
+    if (!importBusy || !importCtx || !importCtx.waiter) return;
+    var waiter = importCtx.waiter;
+    importCtx.waiter = null;
+    waiter.resolve({ aborted: true }); /* importNext 的 then 识别 aborted 后走 finishImport */
   };
 
   /* ---------- 分叉与分支切换（数据层入口，为分叉 UI 准备） ---------- */

@@ -473,6 +473,13 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   flex-shrink: 0;
 }
 
+/* 「导入」按钮（新建会话下方）：与新建按钮同宽次级样式 */
+.sidebar-import-btn {
+  margin: 0 10px 10px;
+  font-size: 0.9rem;
+  flex-shrink: 0;
+}
+
 .session-list {
   flex: 1;
   overflow-y: auto;
@@ -563,6 +570,12 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 /* 删除项：危险操作，常显危险色提示 */
 .session-menu-item--danger {
   color: var(--ssc-error);
+}
+
+/* 禁用项（如生成中的导出）：灰显不可点，悬停仍可看到 title 提示 */
+.session-menu-item--disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .main-panel {

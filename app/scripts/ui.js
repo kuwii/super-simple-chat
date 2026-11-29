@@ -23,6 +23,10 @@
     onSwitchSession: null,
     onDeleteSession: null,
     onSessionLock: null,
+    onExportSession: null,
+    onImportFile: null,
+    onImportPasswordSubmit: null,
+    onImportCancel: null,
     onUnlockSubmit: null,
     onLockSubmit: null,
     onRemoveLock: null,
@@ -55,6 +59,10 @@
   var sessionMenu; /* 会话操作弹出菜单（fixed 定位，由会话行右端「...」按钮打开） */
   var sessionMenuOpenId = null; /* 当前打开菜单对应的会话 id；null = 菜单关闭 */
   var sessionMenuAnchor = null; /* 当前打开菜单的锚点按钮（「...」按钮，用于高亮与外侧点击判断） */
+  var activeSessionIdUi = null; /* 当前活动会话 id（setSessions 置；判定导出项是否生成中灰显） */
+  var streamingUi = false; /* 生成中标志（setStreaming 置；仅活动会话可能生成中） */
+  var importFileInput = null; /* 「导入」按钮的文件选择框（隐藏） */
+  var importModal, importPw, importModalError, importModalForm; /* 导入（加密会话密码）弹窗及其元素 */
   var emptyStateEl;
   var inputbarEl; /* 输入区容器（锁屏时隐藏，解锁后恢复） */
   var lockEl, lockNameEl, lockPwInput, lockErrorEl, lockFormEl; /* 锁屏面板（主区） */
@@ -100,6 +108,7 @@
     buildMain(container);
     buildModelModal(container);
     buildLockModal(container);
+    buildImportModal(container);
     // 默认显示设置页；App 通过 showSettings / showMain 切换
     UI.showSettings();
   };
@@ -298,6 +307,7 @@
    */
   UI.setSessions = function (sessions, activeId) {
     if (!sessionListEl) return;
+    activeSessionIdUi = activeId;
     closeSessionMenu(); /* 行即将重建，已打开的菜单及其锚点随之失效 */
     sessionListEl.innerHTML = '';
     /* 每个会话渲染一行（锁图标 + 标题 + 「...」操作按钮，点击行切换） */
@@ -379,6 +389,20 @@
     });
     sessionMenu.appendChild(encItem);
 
+    /* 导出项：生成中不支持（仅活动会话可能生成中）——灰显不可点，悬停提示原因 */
+    var exportBusy = streamingUi && s.id === activeSessionIdUi;
+    var exportItem = make('button', 'session-menu-item' + (exportBusy ? ' session-menu-item--disabled' : ''));
+    exportItem.type = 'button';
+    SSC.I18n.bind(exportItem, 'sessionMenuExport');
+    if (exportBusy) SSC.I18n.bind(exportItem, 'sessionMenuExportBusyHint', null, 'title');
+    exportItem.addEventListener('click', function () {
+      /* 导出：非生成中时先关菜单，再交 App（原始读取 → 打包 → 触发下载） */
+      if (exportBusy) return;
+      closeSessionMenu();
+      if (handlers.onExportSession) handlers.onExportSession(s.id, exportName(s));
+    });
+    sessionMenu.appendChild(exportItem);
+
     var delItem = make('button', 'session-menu-item session-menu-item--danger');
     delItem.type = 'button';
     SSC.I18n.bind(delItem, 'deleteSessionBtn');
@@ -400,6 +424,21 @@
     sessionMenu.style.left = left + 'px';
     sessionMenu.style.top = top + 'px';
     anchor.classList.add('open');
+  }
+
+  /**
+   * 导出文件名用的会话显示名：明文会话取标题；加密会话取暗号（无暗号且已解锁时取标题；
+   * 锁定态标题不可见，回落缺省文案）。
+   * @param {object} s 会话记录
+   * @returns {string} 显示名（非空）
+   */
+  function exportName(s) {
+    if (s.encrypted) {
+      if (s.encCode) return s.encCode;
+      if (unlockedSet.has(s.id) && s.title) return s.title;
+      return SSC.I18n.t('exportNameFallback');
+    }
+    return s.title || SSC.I18n.t('exportNameFallback');
   }
 
   /**
@@ -1068,6 +1107,7 @@
    * @returns {void}
    */
   UI.setStreaming = function (on) {
+    streamingUi = !!on; /* 会话菜单「导出」项灰显判定依赖 */
     if (sendBtn) sendBtn.disabled = !!on;
     if (stopBtn) stopBtn.hidden = !on;
   };
@@ -1407,7 +1447,7 @@
   }
 
   /**
-   * 构建主界面：侧边栏（新建会话 + 会话列表）+ 主面板（顶栏模型选择/管理与右侧 GitHub/语言/主题按钮、
+   * 构建主界面：侧边栏（新建会话 + 导入 + 会话列表）+ 主面板（顶栏模型选择/管理与右侧 GitHub/语言/主题按钮、
    * 消息区、输入框与下方操作行（左：上下文窗口使用指示；右：发送/停止，预留更多功能位））；
    * 另建会话操作弹出菜单元素并注册其全局关闭监听（外侧点击 / Esc / resize / 列表滚动）；绑定 Enter 发送等事件。
    * @param {Element} container 挂载容器
@@ -1427,6 +1467,27 @@
       if (handlers.onNewSession) handlers.onNewSession();
     });
     sidebarEl.appendChild(newBtn);
+
+    /* 「导入」按钮（新建会话下方）：触发隐藏文件选择框，选中导出文件后交 App 解析导入 */
+    var importBtn = make('button', 'btn btn-secondary sidebar-import-btn');
+    importBtn.type = 'button';
+    SSC.I18n.bind(importBtn, 'importChatBtn');
+    importBtn.addEventListener('click', function () {
+      /* 点击「导入」：打开文件选择框 */
+      if (importFileInput) importFileInput.click();
+    });
+    importFileInput = document.createElement('input');
+    importFileInput.type = 'file';
+    importFileInput.accept = '.json,application/json';
+    importFileInput.hidden = true;
+    importFileInput.addEventListener('change', function () {
+      /* 选中文件：交给 App 解析与导入；随后复位 value（允许重复选择同一文件） */
+      var f = importFileInput.files && importFileInput.files[0];
+      importFileInput.value = '';
+      if (f && handlers.onImportFile) handlers.onImportFile(f);
+    });
+    sidebarEl.appendChild(importBtn);
+    sidebarEl.appendChild(importFileInput);
     sessionListEl = make('div', 'session-list');
     sidebarEl.appendChild(sessionListEl);
 
@@ -1857,6 +1918,130 @@
 
     container.appendChild(lockModal);
   }
+
+  /**
+   * 构建导入（加密会话密码）弹窗：遮罩 + 卡片（标题 / 提示 / 密码字段 / 错误行 / 取消+提交）；
+   * 关闭路径：取消按钮 / 「×」/ 点遮罩 → handlers.onImportCancel；提交 → handlers.onImportPasswordSubmit。
+   * @param {Element} container 挂载容器（主容器 #app）
+   * @returns {void}
+   */
+  function buildImportModal(container) {
+    importModal = make('div', 'modal-overlay');
+    importModal.hidden = true;
+
+    var card = make('div', 'modal-card');
+    var modalHeader = make('div', 'modal-header');
+    var title = make('h2');
+    SSC.I18n.bind(title, 'importModalTitle');
+    var closeBtn = make('button', 'modal-close', '×');
+    closeBtn.type = 'button';
+    SSC.I18n.bind(closeBtn, 'close', null, 'title');
+    closeBtn.addEventListener('click', function () {
+      /* 点击弹窗「×」关闭 */
+      if (handlers.onImportCancel) handlers.onImportCancel();
+    });
+    modalHeader.appendChild(title);
+    modalHeader.appendChild(closeBtn);
+    card.appendChild(modalHeader);
+
+    var body = make('div', 'lock-modal-body');
+    var hint = make('div', 'lock-modal-warn');
+    SSC.I18n.bind(hint, 'importModalHint');
+    body.appendChild(hint);
+
+    importModalForm = make('form');
+    var pwField = make('label', 'field');
+    var pwLabel = make('span');
+    SSC.I18n.bind(pwLabel, 'fieldPassword');
+    importPw = document.createElement('input');
+    importPw.type = 'password';
+    importPw.required = true;
+    importPw.autocomplete = 'current-password';
+    SSC.I18n.bind(importPw, 'phPassword', null, 'placeholder');
+    pwField.appendChild(pwLabel);
+    pwField.appendChild(importPw);
+    importModalForm.appendChild(pwField);
+
+    importModalError = make('div', 'lock-modal-error');
+    importModalError.hidden = true;
+    importModalForm.appendChild(importModalError);
+
+    /* 操作行：取消 + 提交（提交按钮须在表单内部，type=submit 才能触发提交） */
+    var actions = make('div', 'lock-modal-actions');
+    var cancelBtn = make('button', 'btn btn-secondary');
+    cancelBtn.type = 'button';
+    SSC.I18n.bind(cancelBtn, 'cancel');
+    cancelBtn.addEventListener('click', function () {
+      /* 「取消」：停止导入（已导入会话保留） */
+      if (handlers.onImportCancel) handlers.onImportCancel();
+    });
+    var submitBtn = make('button', 'btn');
+    submitBtn.type = 'submit';
+    SSC.I18n.bind(submitBtn, 'importModalBtn');
+    actions.appendChild(cancelBtn);
+    actions.appendChild(submitBtn);
+    importModalForm.appendChild(actions);
+    body.appendChild(importModalForm);
+
+    importModalForm.addEventListener('submit', function (e) {
+      /* 提交（密码经原生 required 校验非空）：交 App 解密校验当前目标 bundle */
+      e.preventDefault();
+      if (handlers.onImportPasswordSubmit) handlers.onImportPasswordSubmit(importPw.value);
+    });
+
+    card.appendChild(body);
+    importModal.appendChild(card);
+
+    /* 点击遮罩关闭（与锁屏弹窗同约定：按下与松开都在遮罩空白处才关闭） */
+    var downOnOverlay = false;
+    importModal.addEventListener('mousedown', function (e) {
+      downOnOverlay = e.target === importModal;
+    });
+    importModal.addEventListener('click', function (e) {
+      if (e.target === importModal && downOnOverlay) {
+        if (handlers.onImportCancel) handlers.onImportCancel();
+      }
+      downOnOverlay = false;
+    });
+
+    container.appendChild(importModal);
+  }
+
+  /**
+   * 打开导入弹窗（清空密码与错误后显示并聚焦）；幂等。
+   * @returns {void}
+   */
+  UI.openImportModal = function () {
+    if (!importModal) return;
+    if (importPw) importPw.value = '';
+    UI.setImportModalError(null);
+    importModal.hidden = false;
+    if (importPw) importPw.focus();
+  };
+
+  /**
+   * 关闭导入弹窗；幂等。
+   * @returns {void}
+   */
+  UI.closeImportModal = function () {
+    if (!importModal) return;
+    importModal.hidden = true;
+  };
+
+  /**
+   * 设置导入弹窗内联错误文案（密码错误等）；key 为 null 时清除。
+   * @param {string|null} key i18n 文案键（如 'lockWrongPassword'）；null = 清除
+   * @returns {void}
+   */
+  UI.setImportModalError = function (key) {
+    if (!importModalError) return;
+    if (key) {
+      importModalError.hidden = false;
+      SSC.I18n.bind(importModalError, key);
+    } else {
+      importModalError.hidden = true;
+    }
+  };
 
   /* 模型表单常规字段定义（设置页与模型管理表单共用，新增字段只需改 MODEL_FIELDS / MODEL_ADVANCED_FIELDS 两处）。
      字段属性：key（表单值键）/ textKey（标签的 i18n 键）/ phKey（placeholder 的 i18n 键）/ type / required；
