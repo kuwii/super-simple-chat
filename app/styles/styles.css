@@ -1,95 +1,126 @@
-/* super-simple-chat — minimal styles (no external dependencies) */
+/* super-simple-chat — modern minimal UI (no external dependencies) */
 
 :root {
   color-scheme: light;
 
   /* background and surfaces */
-  --ssc-bg: #f4f4f2;
-  --ssc-surface: #fff;
-  --ssc-surface-alt: #fafafa;
-  --ssc-border: #e2e2e0;
-  --ssc-border-input: #cfcfcc;
+  --ssc-bg: #f5f5f8;
+  --ssc-surface: #ffffff;
+  --ssc-surface-alt: #fbfbfd;
+  --ssc-surface-sunken: #f3f3f8;
+  --ssc-border: #e9e9ef;
+  --ssc-border-input: #dcdce5;
+  --ssc-border-input-hover: #c9c9d6;
+  --ssc-glow: rgba(79, 70, 229, 0.055);
 
   /* text */
-  --ssc-text: #1d1d1f;
-  --ssc-text-label: #444;
-  --ssc-text-muted: #6b6b6b;
-  --ssc-session-text: #3a3a3a;
-  --ssc-session-unlocked-text: #1d4fd8; /* unlocked session highlight: dark blue (light mode) */
-  --ssc-text-faint: #8a8a8a;
-  --ssc-text-weaker: #9a9a9a;
-  --ssc-text-faintest: #b5b5b5;
+  --ssc-text: #17181d;
+  --ssc-text-label: #40414b;
+  --ssc-text-muted: #63656f;
+  --ssc-session-text: #3b3d46;
+  --ssc-session-unlocked-text: #4338ca; /* unlocked session highlight: indigo (light mode) */
+  --ssc-text-faint: #8a8d97;
+  --ssc-text-weaker: #9aa0aa;
+  --ssc-text-faintest: #b8bcc6;
 
   /* accent colors */
-  --ssc-accent: #2563eb;
-  --ssc-accent-hover: #1d4fd8;
-  --ssc-accent-soft: #e0e8f5;
+  --ssc-accent: #4f46e5;
+  --ssc-accent-hover: #4338ca;
+  --ssc-accent-soft: #ececfd;
+  --ssc-accent-text: #4338ca;
   --ssc-on-accent: #fff;
-  --ssc-focus-ring: rgba(37, 99, 235, 0.35);
+  --ssc-focus-ring: rgba(79, 70, 229, 0.2);
+
+  /* chat bubbles */
+  --ssc-user-bg: #e9eaff;
+  --ssc-user-border: #dbdcfc;
+  --ssc-user-text: #262750;
+  --ssc-bubble-shadow: 0 1px 2px rgba(23, 24, 29, 0.04);
 
   /* secondary buttons */
   --ssc-btn2-bg: #fff;
-  --ssc-btn2-bg-hover: #f0f0ee;
-  --ssc-btn2-border: #cfcfcc;
+  --ssc-btn2-bg-hover: #f4f4f9;
+  --ssc-btn2-border: #e2e2ea;
 
   /* list item hover */
-  --ssc-session-hover: #eee;
-  --ssc-model-hover: #f5f5f5;
+  --ssc-hover: #f2f2f7;
+  --ssc-session-hover: #f1f1f6;
+  --ssc-model-hover: #f7f7fa;
 
   /* error / danger */
-  --ssc-error: #c02626;
-  --ssc-error-border: #f0b9b9;
-  --ssc-error-bg: #fdf0f0;
-  --ssc-danger-border: #e0b0b0;
+  --ssc-error: #c9372c;
+  --ssc-error-border: #f2c9c4;
+  --ssc-error-bg: #fef4f3;
+  --ssc-danger-border: #efc7c2;
 
   /* other */
-  --ssc-dot: #ccc;
-  --ssc-overlay: rgba(0, 0, 0, 0.35);
-  --ssc-think-border: #e6e6e4;
-  --ssc-icon: #999;
+  --ssc-dot: #cfcfd9;
+  --ssc-overlay: rgba(20, 21, 30, 0.38);
+  --ssc-think-border: #e2e2ea;
+  --ssc-icon: #8f929d;
+  --ssc-code-bg: #f7f7fb;
+  --ssc-scrollbar: #d7d7e1;
+  --ssc-scrollbar-hover: #bfbfcc;
+  --ssc-shadow-card: 0 1px 2px rgba(23, 24, 29, 0.04), 0 20px 44px -28px rgba(23, 24, 29, 0.22);
+  --ssc-shadow-pop: 0 16px 40px -12px rgba(23, 24, 29, 0.2), 0 2px 6px rgba(23, 24, 29, 0.06);
 }
 
 /* dark mode: overrides the variables above (data-theme="dark" is set by the inline script in index.html / the top-bar button) */
 html[data-theme="dark"] {
   color-scheme: dark;
 
-  --ssc-bg: #17171a;
-  --ssc-surface: #232327;
-  --ssc-surface-alt: #1c1c1f;
-  --ssc-border: #34343a;
-  --ssc-border-input: #45454c;
+  --ssc-bg: #0f1014;
+  --ssc-surface: #17181e;
+  --ssc-surface-alt: #111217;
+  --ssc-surface-sunken: #1d1e25;
+  --ssc-border: #26272f;
+  --ssc-border-input: #333541;
+  --ssc-border-input-hover: #414352;
+  --ssc-glow: rgba(99, 102, 241, 0.09);
 
-  --ssc-text: #e6e6e9;
-  --ssc-text-label: #c2c2c9;
-  --ssc-text-muted: #a0a0a8;
-  --ssc-session-text: #cfcfd6;
-  --ssc-session-unlocked-text: #6aa9ff; /* unlocked session highlight: light blue (dark mode) */
-  --ssc-text-faint: #8b8b93;
-  --ssc-text-weaker: #8b8b93;
-  --ssc-text-faintest: #6a6a72;
+  --ssc-text: #e8e9ef;
+  --ssc-text-label: #c3c5cf;
+  --ssc-text-muted: #9a9ca8;
+  --ssc-session-text: #c7c9d3;
+  --ssc-session-unlocked-text: #a5b4fc; /* unlocked session highlight: light indigo (dark mode) */
+  --ssc-text-faint: #858893;
+  --ssc-text-weaker: #8b8e9a;
+  --ssc-text-faintest: #656772;
 
-  --ssc-accent: #3b82f6;
-  --ssc-accent-hover: #2563eb;
-  --ssc-accent-soft: rgba(59, 130, 246, 0.16);
+  --ssc-accent: #5b5eee;
+  --ssc-accent-hover: #6d70f4;
+  --ssc-accent-soft: rgba(99, 102, 241, 0.16);
+  --ssc-accent-text: #b4b7ff;
   --ssc-on-accent: #fff;
-  --ssc-focus-ring: rgba(59, 130, 246, 0.45);
+  --ssc-focus-ring: rgba(129, 140, 248, 0.26);
 
-  --ssc-btn2-bg: #2c2c31;
-  --ssc-btn2-bg-hover: #37373d;
-  --ssc-btn2-border: #4a4a52;
+  --ssc-user-bg: #222440;
+  --ssc-user-border: #2f3157;
+  --ssc-user-text: #e4e5ff;
+  --ssc-bubble-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
 
-  --ssc-session-hover: #2a2a2f;
-  --ssc-model-hover: #2a2a2f;
+  --ssc-btn2-bg: #1c1d24;
+  --ssc-btn2-bg-hover: #24252e;
+  --ssc-btn2-border: #30323c;
+
+  --ssc-hover: #202128;
+  --ssc-session-hover: #1b1c22;
+  --ssc-model-hover: #1c1d24;
 
   --ssc-error: #f87171;
-  --ssc-error-border: #5a3535;
-  --ssc-error-bg: #2a1d1d;
-  --ssc-danger-border: #5a3535;
+  --ssc-error-border: #4f2d2e;
+  --ssc-error-bg: #261818;
+  --ssc-danger-border: #4f2d2e;
 
-  --ssc-dot: #55555c;
-  --ssc-overlay: rgba(0, 0, 0, 0.6);
-  --ssc-think-border: #3a3a40;
-  --ssc-icon: #8b8b93;
+  --ssc-dot: #4b4d59;
+  --ssc-overlay: rgba(4, 5, 9, 0.66);
+  --ssc-think-border: #2b2c36;
+  --ssc-icon: #8b8e9a;
+  --ssc-code-bg: #1b1c23;
+  --ssc-scrollbar: #333440;
+  --ssc-scrollbar-hover: #454754;
+  --ssc-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 24px 48px -28px rgba(0, 0, 0, 0.8);
+  --ssc-shadow-pop: 0 20px 48px -16px rgba(0, 0, 0, 0.75), 0 2px 8px rgba(0, 0, 0, 0.4);
 }
 
 * {
@@ -102,20 +133,72 @@ body {
   height: 100%;
 }
 
+html {
+  scrollbar-color: var(--ssc-scrollbar) transparent;
+  scrollbar-width: thin;
+  accent-color: var(--ssc-accent);
+}
+
 body {
-  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Noto Sans", "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
   background: var(--ssc-bg);
   color: var(--ssc-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+::selection {
+  background: var(--ssc-accent-soft);
+  color: var(--ssc-text);
+}
+
+/* thin, rounded scrollbars (Firefox uses scrollbar-color/width above) */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--ssc-scrollbar);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ssc-scrollbar-hover);
 }
 
 #app {
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
 }
 
 [hidden] {
   display: none !important;
+}
+
+/* consistent keyboard focus ring on every interactive control */
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--ssc-accent);
+  outline-offset: 2px;
 }
 
 /* ---------- Shared views ---------- */
@@ -133,26 +216,30 @@ body {
   align-items: center;
   justify-content: center;
   overflow: auto;
+  background: radial-gradient(820px 440px at 50% -8%, var(--ssc-glow), transparent 65%), var(--ssc-bg);
 }
 
 .settings-card {
   width: min(440px, 92vw);
   background: var(--ssc-surface);
   border: 1px solid var(--ssc-border);
-  border-radius: 12px;
+  border-radius: 18px;
   padding: 28px 28px 24px;
+  box-shadow: var(--ssc-shadow-card);
 }
 
 .settings-card h1 {
   margin: 0 0 6px;
   font-size: 1.4rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .settings-hint {
   margin: 0 0 18px;
   color: var(--ssc-text-muted);
   font-size: 0.9rem;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .field {
@@ -164,7 +251,8 @@ body {
 .field span {
   display: block;
   margin-bottom: 5px;
-  font-size: 0.85rem;
+  font-size: 0.82rem;
+  font-weight: 500;
   color: var(--ssc-text-label);
 }
 
@@ -172,14 +260,26 @@ body {
   width: 100%;
   padding: 8px 10px;
   font-size: 0.95rem;
+  color: var(--ssc-text);
   border: 1px solid var(--ssc-border-input);
-  border-radius: 8px;
-  background: var(--ssc-surface);
+  border-radius: 10px;
+  background: var(--ssc-surface-alt);
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.field input:not([type='checkbox']):hover {
+  border-color: var(--ssc-border-input-hover);
 }
 
 .field input:not([type='checkbox']):focus {
-  outline: 2px solid var(--ssc-focus-ring);
+  outline: none;
   border-color: var(--ssc-accent);
+  background: var(--ssc-surface);
+  box-shadow: 0 0 0 3px var(--ssc-focus-ring);
+}
+
+.field input::placeholder {
+  color: var(--ssc-text-weaker);
 }
 
 /* Password show/hide toggle button: the graphics are standalone SVGs under resources/, rendered through a CSS mask (color
@@ -196,12 +296,13 @@ body {
   cursor: pointer;
   background: none;
   color: var(--ssc-icon);
-  border-radius: 6px;
+  border-radius: 8px;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .pw-toggle:hover {
   color: var(--ssc-text);
-  background: var(--ssc-surface-alt);
+  background: var(--ssc-hover);
 }
 
 .pw-toggle .eye-icon {
@@ -233,7 +334,7 @@ body {
   display: block;
   margin: 4px 0 0;
   font-size: 0.75rem;
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--ssc-text-faint);
 }
 
@@ -242,30 +343,50 @@ body {
 .btn {
   padding: 8px 18px;
   font-size: 0.95rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 10px;
   cursor: pointer;
   background: var(--ssc-accent);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0));
   color: var(--ssc-on-accent);
+  box-shadow: 0 1px 2px rgba(23, 24, 29, 0.1);
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.btn:hover {
-  background: var(--ssc-accent-hover);
+.btn:hover:not(:disabled) {
+  background-color: var(--ssc-accent-hover);
+  box-shadow: 0 2px 8px -2px rgba(79, 70, 229, 0.35);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--ssc-accent);
+  outline-offset: 2px;
 }
 
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  box-shadow: none;
 }
 
 .btn-secondary {
   background: var(--ssc-btn2-bg);
+  background-image: none;
   color: var(--ssc-text);
   border-color: var(--ssc-btn2-border);
+  box-shadow: none;
 }
 
-.btn-secondary:hover {
-  background: var(--ssc-btn2-bg-hover);
+.btn-secondary:hover:not(:disabled) {
+  background-color: var(--ssc-btn2-bg-hover);
+  border-color: var(--ssc-border-input-hover);
+  box-shadow: none;
+}
+
+.btn-secondary:focus-visible {
+  outline-color: var(--ssc-accent);
 }
 
 /* ---------- Main view ---------- */
@@ -277,29 +398,47 @@ body {
   padding: 10px 18px;
   background: var(--ssc-surface);
   border-bottom: 1px solid var(--ssc-border);
+  box-shadow: 0 1px 2px rgba(23, 24, 29, 0.02);
 }
 
 .main-header .model-select {
-  padding: 4px 8px;
+  padding: 4px 26px 4px 10px;
   font-size: 0.85rem;
-  font-family: inherit;
-  border: 1px solid var(--ssc-border-input);
-  border-radius: 6px;
-  background: var(--ssc-surface);
+  font-weight: 500;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background-color: var(--ssc-surface-sunken);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a8d97' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 10px 6px;
   color: var(--ssc-text);
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+html[data-theme="dark"] .main-header .model-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239a9ca8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.main-header .model-select:hover {
+  background-color: var(--ssc-hover);
 }
 
 .main-header .model-select:focus {
-  outline: 2px solid var(--ssc-focus-ring);
+  outline: none;
   border-color: var(--ssc-accent);
+  background-color: var(--ssc-surface);
+  box-shadow: 0 0 0 3px var(--ssc-focus-ring);
 }
 
-/* ---------- Theme toggle button ---------- */
+/* ---------- Icon buttons in the top bar (theme toggle) ---------- */
 
 .theme-toggle {
   display: inline-flex;
@@ -309,16 +448,22 @@ body {
   height: 32px;
   padding: 0;
   border: 1px solid var(--ssc-border-input);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--ssc-surface);
   color: var(--ssc-text-muted);
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .theme-toggle:hover {
-  background: var(--ssc-btn2-bg-hover);
+  background: var(--ssc-hover);
+  border-color: var(--ssc-border-input-hover);
   color: var(--ssc-text);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--ssc-accent);
+  outline-offset: 2px;
 }
 
 /* theme icon: the graphics are standalone SVGs under resources/, rendered through a CSS mask (background uses currentColor to follow the button color) */
@@ -366,16 +511,22 @@ html[data-theme="dark"] .theme-toggle .theme-icon--moon {
   height: 32px;
   padding: 0;
   border: 1px solid var(--ssc-border-input);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--ssc-surface);
   color: var(--ssc-text-muted);
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .github-btn:hover {
-  background: var(--ssc-btn2-bg-hover);
+  background: var(--ssc-hover);
+  border-color: var(--ssc-border-input-hover);
   color: var(--ssc-text);
+}
+
+.github-btn:focus-visible {
+  outline: 2px solid var(--ssc-accent);
+  outline-offset: 2px;
 }
 
 .github-btn .github-icon {
@@ -408,7 +559,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   height: 32px;
   padding: 0;
   border: 1px solid var(--ssc-border-input);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--ssc-surface);
   color: var(--ssc-text-muted);
   font-family: inherit;
@@ -416,12 +567,18 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .lang-toggle:hover {
-  background: var(--ssc-btn2-bg-hover);
+  background: var(--ssc-hover);
+  border-color: var(--ssc-border-input-hover);
   color: var(--ssc-text);
+}
+
+.lang-toggle:focus-visible {
+  outline: 2px solid var(--ssc-accent);
+  outline-offset: 2px;
 }
 
 /* settings page variant: top-right corner of the page (fixed positioning, unaffected by card scrolling) */
@@ -453,6 +610,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .btn-sm {
   padding: 4px 12px;
   font-size: 0.82rem;
+  border-radius: 8px;
 }
 
 /* ---------- Session sidebar ---------- */
@@ -496,10 +654,11 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   gap: 6px;
   padding: 8px 10px;
   margin: 2px 0;
-  border-radius: 6px;
+  border-radius: 9px;
   cursor: pointer;
   font-size: 0.88rem;
   color: var(--ssc-session-text);
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .session-item:hover {
@@ -508,6 +667,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 
 .session-item.active {
   background: var(--ssc-accent-soft);
+  color: var(--ssc-accent-text);
   font-weight: 500;
 }
 
@@ -525,10 +685,11 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   font-size: 1.05rem;
   cursor: pointer;
   padding: 2px 4px;
-  border-radius: 3px;
+  border-radius: 6px;
   opacity: 0;
   line-height: 1;
   flex-shrink: 0;
+  transition: opacity 0.12s ease, color 0.12s ease, background-color 0.12s ease;
 }
 
 .session-item:hover .session-more {
@@ -539,6 +700,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .session-more.open {
   opacity: 1;
   color: var(--ssc-text);
+  background: var(--ssc-session-hover);
 }
 
 /* session action popup menu (triggered by the "..." at the right end of a session row; fixed positioning avoids clipping by the sidebar scroll container) */
@@ -546,11 +708,12 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   position: fixed;
   z-index: 1000;
   min-width: 148px;
-  padding: 4px;
+  padding: 5px;
   background: var(--ssc-surface);
   border: 1px solid var(--ssc-border);
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  border-radius: 12px;
+  box-shadow: var(--ssc-shadow-pop);
+  animation: ssc-pop-in 0.14s ease-out;
 }
 
 .session-menu-item {
@@ -560,15 +723,16 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   background: none;
   text-align: left;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: 8px;
   font-size: 0.88rem;
   color: var(--ssc-text);
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 0.12s ease;
 }
 
 .session-menu-item:hover {
-  background: var(--ssc-session-hover);
+  background: var(--ssc-hover);
 }
 
 /* delete item: a dangerous operation, always shown in the danger color */
@@ -588,6 +752,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  background: radial-gradient(1100px 480px at 50% -260px, var(--ssc-glow), transparent 70%), var(--ssc-bg);
 }
 
 /* ---------- Messages ---------- */
@@ -603,29 +768,35 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 }
 
 .msg .role {
-  font-size: 0.75rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   color: var(--ssc-text-faint);
-  margin: 0 4px 3px;
+  margin: 0 6px 4px;
 }
 
 .msg .bubble {
   max-width: 82%;
-  padding: 9px 13px;
-  border-radius: 12px;
-  line-height: 1.55;
+  padding: 10px 14px;
+  border-radius: 16px;
+  line-height: 1.6;
 }
 
 .msg.user .bubble {
-  background: var(--ssc-accent);
-  color: var(--ssc-on-accent);
+  background: var(--ssc-user-bg);
+  border: 1px solid var(--ssc-user-border);
+  color: var(--ssc-user-text);
   margin-left: auto;
-  border-bottom-right-radius: 4px;
+  border-bottom-right-radius: 6px;
+  box-shadow: var(--ssc-bubble-shadow);
 }
 
 .msg.assistant .bubble {
   background: var(--ssc-surface);
   border: 1px solid var(--ssc-border);
-  border-bottom-left-radius: 4px;
+  border-bottom-left-radius: 6px;
+  box-shadow: var(--ssc-bubble-shadow);
 }
 
 .msg .content {
@@ -657,6 +828,10 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   margin-bottom: 0;
 }
 
+.md-list li::marker {
+  color: var(--ssc-text-faint);
+}
+
 .md-li {
   white-space: pre-wrap; /* preserve line breaks of list item continuation lines */
 }
@@ -664,6 +839,8 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .md-table-wrap {
   margin: 0 0 8px;
   overflow-x: auto; /* horizontal scrolling when a table is too wide */
+  border: 1px solid var(--ssc-border);
+  border-radius: 10px;
 }
 
 .md-table-wrap:last-child {
@@ -676,9 +853,14 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 }
 
 .md-cell {
-  border: 1px solid var(--ssc-border);
-  padding: 4px 10px;
+  border: none;
+  border-bottom: 1px solid var(--ssc-border);
+  padding: 7px 12px;
   text-align: left;
+}
+
+.md-table tr:last-child .md-cell {
+  border-bottom: none;
 }
 
 .md-table thead .md-cell {
@@ -697,8 +879,9 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 /* headings (ATX #~######) */
 .md-h {
   margin: 0 0 8px;
-  line-height: 1.3;
+  line-height: 1.35;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .md-h:last-child {
@@ -740,15 +923,16 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 /* code blocks (fenced; content shown verbatim, no highlighting) */
 .md-code {
   margin: 0 0 8px;
-  padding: 8px 10px;
-  background: var(--ssc-surface-alt);
+  padding: 10px 12px;
+  background: var(--ssc-code-bg);
   border: 1px solid var(--ssc-border);
-  border-radius: 8px;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
-  font-size: 0.88em;
-  line-height: 1.45;
+  border-radius: 10px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 0.86em;
+  line-height: 1.55;
   white-space: pre;
   overflow-x: auto;
+  tab-size: 4;
 }
 
 .md-code:last-child {
@@ -757,19 +941,20 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 
 /* inline code */
 .md-code-inline {
-  background: var(--ssc-surface-alt);
-  border: 1px solid var(--ssc-border);
-  border-radius: 4px;
-  padding: 1px 4px;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
+  background: var(--ssc-surface-sunken);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace;
   font-size: 0.88em;
 }
 
 /* blockquote */
 .md-quote {
   margin: 0 0 8px;
-  padding: 2px 12px;
+  padding: 7px 12px;
   border-left: 3px solid var(--ssc-border-input);
+  border-radius: 0 8px 8px 0;
+  background: var(--ssc-surface-alt);
   color: var(--ssc-text-muted);
 }
 
@@ -789,13 +974,19 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 0;
+  padding: 2px 6px 2px 2px;
   border: none;
+  border-radius: 6px;
   background: none;
   font-family: inherit;
   font-size: 0.8rem;
   color: var(--ssc-text-weaker); /* muted: gray small text */
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.think-toggle:hover {
+  background: var(--ssc-hover);
 }
 
 .think-toggle:hover .think-text {
@@ -824,10 +1015,12 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   margin-top: 3px;
   max-height: 190px;
   overflow-y: auto;
-  padding-left: 9px;
+  padding: 8px 12px;
+  background: var(--ssc-surface-alt);
   border-left: 2px solid var(--ssc-think-border);
+  border-radius: 0 10px 10px 0;
   font-size: 0.82em;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--ssc-text-weaker); /* muted: grayer than the body text */
   white-space: pre-wrap;
   word-break: break-word;
@@ -841,19 +1034,21 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   gap: 5px;
   margin: 0 2px;
   padding: 3px 10px;
-  border: 1px dashed var(--ssc-border-input);
-  border-radius: 8px;
+  border: 1px solid var(--ssc-border);
+  border-radius: 999px;
   background: var(--ssc-surface-alt);
   font-family: inherit;
   font-size: 0.8rem;
   line-height: 1.4;
   color: var(--ssc-text-weaker); /* muted: not conversation content */
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .msg.summary .sum-toggle:hover {
   color: var(--ssc-text-muted);
-  background: var(--ssc-btn2-bg-hover);
+  background: var(--ssc-hover);
+  border-color: var(--ssc-border-input-hover);
 }
 
 .msg.summary .sum-caret {
@@ -872,9 +1067,9 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   padding: 8px 12px;
   background: var(--ssc-surface-alt);
   border: 1px solid var(--ssc-border);
-  border-radius: 10px;
+  border-radius: 12px;
   font-size: 0.82em;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--ssc-text-muted);
   white-space: pre-wrap;
   word-break: break-word;
@@ -905,7 +1100,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .msg .error {
   margin-top: 7px;
   padding-top: 7px;
-  border-top: 1px dashed var(--ssc-error-border);
+  border-top: 1px solid var(--ssc-error-border);
   color: var(--ssc-error);
   font-size: 0.85rem;
   white-space: pre-wrap;
@@ -921,8 +1116,9 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .msg .msg-usage {
   margin: 3px 4px 0;
   font-size: 0.72rem;
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--ssc-text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 .msg .msg-usage-sep {
@@ -944,13 +1140,14 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 
 .empty-text {
   font-size: 1rem;
+  font-weight: 500;
   color: var(--ssc-text-weaker);
 }
 
 .empty-sub {
   font-size: 0.82rem;
   margin-top: 6px;
-  color: var(--ssc-text-faintest);
+  color: var(--ssc-text-faint);
 }
 
 /* ---------- Input area ---------- */
@@ -962,6 +1159,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   padding: 12px 18px 14px;
   background: var(--ssc-surface);
   border-top: 1px solid var(--ssc-border);
+  box-shadow: 0 -1px 2px rgba(23, 24, 29, 0.02);
 }
 
 /* the row holding the input box */
@@ -980,13 +1178,26 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   font-size: 0.95rem;
   font-family: inherit;
   line-height: 1.5;
+  color: var(--ssc-text);
+  background: var(--ssc-surface-alt);
   border: 1px solid var(--ssc-border-input);
-  border-radius: 10px;
+  border-radius: 14px;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input-row textarea::placeholder {
+  color: var(--ssc-text-weaker);
+}
+
+.input-row textarea:hover {
+  border-color: var(--ssc-border-input-hover);
 }
 
 .input-row textarea:focus {
-  outline: 2px solid var(--ssc-focus-ring);
+  outline: none;
   border-color: var(--ssc-accent);
+  background: var(--ssc-surface);
+  box-shadow: 0 0 0 3px var(--ssc-focus-ring);
 }
 
 /* action row below the input box: the context usage indicator is left-aligned and the buttons right-aligned, leaving room for more features later */
@@ -1015,6 +1226,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   font-size: 0.75rem;
   line-height: 1.4;
   color: var(--ssc-text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 /* inline hint: pending images exist but the current model does not support image input (error color, not muted) */
@@ -1049,10 +1261,16 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   height: 100%;
   padding: 0;
   border: 1px solid var(--ssc-border-input);
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
   background: var(--ssc-surface-alt);
   cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.img-thumb-view:hover {
+  border-color: var(--ssc-accent);
+  box-shadow: 0 0 0 3px var(--ssc-focus-ring);
 }
 
 .img-thumb-view img {
@@ -1081,6 +1299,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   text-align: center;
   cursor: pointer;
   opacity: 0;
+  box-shadow: 0 1px 4px rgba(23, 24, 29, 0.25);
   transition: opacity 0.12s ease;
 }
 
@@ -1106,6 +1325,8 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   bottom: 0;
   left: 0;
   background: var(--ssc-overlay);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1117,10 +1338,23 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   max-height: 85vh;
   background: var(--ssc-surface);
   border: 1px solid var(--ssc-border);
-  border-radius: 12px;
+  border-radius: 18px;
+  box-shadow: var(--ssc-shadow-pop);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  animation: ssc-pop-in 0.16s ease-out;
+}
+
+@keyframes ssc-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .modal-header {
@@ -1135,6 +1369,8 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .modal-header h2 {
   margin: 0;
   font-size: 1.1rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .modal-close {
@@ -1145,10 +1381,13 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   cursor: pointer;
   padding: 0 4px;
   line-height: 1;
+  border-radius: 8px;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .modal-close:hover {
   color: var(--ssc-text);
+  background: var(--ssc-hover);
 }
 
 /* model list */
@@ -1162,9 +1401,10 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .model-item {
   padding: 10px 12px;
   margin: 4px 0;
-  border-radius: 8px;
+  border-radius: 12px;
   border: 1px solid var(--ssc-border);
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
 .model-item:hover {
@@ -1194,6 +1434,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 
 .model-dot.active {
   background: var(--ssc-accent);
+  box-shadow: 0 0 0 3px var(--ssc-focus-ring);
 }
 
 .model-item-detail {
@@ -1208,12 +1449,13 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 
 /* image input support badge (model list row: shown only for models with image input enabled) */
 .model-badge {
-  padding: 0 6px;
-  border: 1px solid var(--ssc-border-input);
+  padding: 0 7px;
+  border: 1px solid var(--ssc-border);
   border-radius: 999px;
   background: var(--ssc-surface-alt);
   font-size: 0.62rem;
-  line-height: 1.5;
+  line-height: 1.6;
+  letter-spacing: 0.03em;
   color: var(--ssc-text-muted);
   flex-shrink: 0;
 }
@@ -1247,17 +1489,41 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 /* advanced options (collapsed <details> by default: context window size / image input support) */
 .model-advanced {
   margin: 2px 0 14px;
-  padding: 2px 10px 0;
-  border: 1px dashed var(--ssc-border-input);
-  border-radius: 8px;
+  padding: 2px 12px 0;
+  border: 1px solid var(--ssc-border);
+  border-radius: 10px;
+  background: var(--ssc-surface-alt);
 }
 
 .model-advanced summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   padding: 6px 0;
   font-size: 0.85rem;
+  font-weight: 500;
   color: var(--ssc-text-muted);
   cursor: pointer;
   user-select: none;
+  list-style: none;
+  transition: color 0.12s ease;
+}
+
+.model-advanced summary::-webkit-details-marker {
+  display: none;
+}
+
+/* custom disclosure chevron (the native triangle looks dated); points right when collapsed, down when expanded */
+.model-advanced summary::before {
+  content: '\25B8';
+  font-size: 0.7rem;
+  line-height: 1;
+  color: var(--ssc-text-faint);
+  transition: transform 0.15s ease;
+}
+
+.model-advanced[open] summary::before {
+  transform: rotate(90deg);
 }
 
 .model-advanced summary:hover {
@@ -1299,8 +1565,10 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   border-color: var(--ssc-danger-border);
 }
 
-.btn-danger:hover {
+.btn-danger:hover:not(:disabled) {
   background: var(--ssc-error-bg);
+  border-color: var(--ssc-error-border);
+  color: var(--ssc-error);
 }
 
 /* ---------- Top warning banner (abnormal situations such as unavailable local storage) ---------- */
@@ -1329,6 +1597,12 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   line-height: 1;
   cursor: pointer;
   padding: 2px 4px;
+  border-radius: 6px;
+  transition: background-color 0.12s ease;
+}
+
+.warning-close:hover {
+  background: rgba(201, 55, 44, 0.1);
 }
 
 /* ---------- Message action area (edit button / fork version switching) ---------- */
@@ -1351,13 +1625,14 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--ssc-btn2-border);
-  background: var(--ssc-btn2-bg);
-  color: var(--ssc-text-muted);
-  padding: 3px 5px;
-  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ssc-text-faint);
+  padding: 4px 6px;
+  border-radius: 8px;
   cursor: pointer;
-  opacity: 0.75;
+  opacity: 0.8;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 /* message action icon: the graphics are standalone SVGs under resources/, rendered through a CSS mask (background uses currentColor to follow the button color) */
@@ -1382,7 +1657,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 }
 
 .edit-btn:hover {
-  background: var(--ssc-btn2-bg-hover);
+  background: var(--ssc-hover);
   color: var(--ssc-text);
   opacity: 1;
 }
@@ -1395,6 +1670,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 
 .edit-btn--cancel:hover {
   background: var(--ssc-error-bg);
+  border-color: var(--ssc-error-border);
   color: var(--ssc-error);
 }
 
@@ -1418,8 +1694,9 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   font-size: 0.75rem;
   line-height: 1.4;
   padding: 1px 8px;
-  border-radius: 5px;
+  border-radius: 7px;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .fork-btn:hover {
@@ -1457,6 +1734,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   -webkit-mask-image: url(../resources/lock-closed.svg);
   mask-image: url(../resources/lock-closed.svg);
   opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
 }
 
 .session-item:hover .session-lock:not(.locked):not(.unlocked) {
@@ -1474,7 +1752,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   color: var(--ssc-accent);
 }
 
-/* unlocked: open-lock icon always shown + blue highlight (the encrypted session is currently unlocked and can be re-locked, same color as the title highlight) */
+/* unlocked: open-lock icon always shown + highlight (the encrypted session is currently unlocked and can be re-locked, same color as the title highlight) */
 .session-lock.unlocked {
   -webkit-mask-image: url(../resources/lock-open.svg);
   mask-image: url(../resources/lock-open.svg);
@@ -1486,7 +1764,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   color: var(--ssc-session-unlocked-text);
 }
 
-/* unlocked encrypted session: the title is highlighted in high-contrast blue to emphasize that the session is currently decrypted */
+/* unlocked encrypted session: the title is highlighted in high-contrast indigo to emphasize that the session is currently decrypted */
 .session-item.unlocked .session-title {
   color: var(--ssc-session-unlocked-text);
 }
@@ -1507,7 +1785,8 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   width: 44px;
   height: 44px;
   margin-bottom: 14px;
-  color: var(--ssc-icon);
+  color: var(--ssc-accent);
+  opacity: 0.85;
   background-color: currentColor;
   -webkit-mask: center / contain no-repeat;
   mask: center / contain no-repeat;
@@ -1518,6 +1797,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .lock-title {
   font-size: 1.05rem;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .lock-name {
@@ -1533,7 +1813,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .lock-hint {
   margin-top: 10px;
   font-size: 0.78rem;
-  line-height: 1.55;
+  line-height: 1.6;
   color: var(--ssc-text-faint);
   max-width: 400px;
 }
@@ -1553,14 +1833,16 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   font-family: inherit;
   font-size: 0.9rem;
   color: var(--ssc-text);
-  background: var(--ssc-surface);
+  background: var(--ssc-surface-alt);
   border: 1px solid var(--ssc-border-input);
-  border-radius: 8px;
+  border-radius: 10px;
   outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .lock-form input:focus {
   border-color: var(--ssc-accent);
+  background: var(--ssc-surface);
   box-shadow: 0 0 0 3px var(--ssc-focus-ring);
 }
 
@@ -1590,11 +1872,11 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   margin-bottom: 14px;
   padding: 10px 12px;
   font-size: 0.78rem;
-  line-height: 1.55;
+  line-height: 1.6;
   color: var(--ssc-text-muted);
   background: var(--ssc-surface-alt);
   border: 1px solid var(--ssc-border);
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 .lock-modal-error {
@@ -1612,4 +1894,15 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 .lock-remove-btn {
   width: 100%;
   margin-top: 14px;
+}
+
+/* reduced motion: keep the UI usable without pulses, blinks and pop-in animations */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
