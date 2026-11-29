@@ -1,22 +1,22 @@
-# Super Simple Chat 的 Nix flake
+# Nix flake for Super Simple Chat
 #
-# 用法（在 NixOS / home-manager flake 中）：
-#   inputs.super-simple-chat.url = "github:kuwii/super-simple-chat"; # 或 "path:./super-simple-chat"
+# Usage (in a NixOS / home-manager flake):
+#   inputs.super-simple-chat.url = "github:kuwii/super-simple-chat"; # or "path:./super-simple-chat"
 #   home.packages = [ inputs.super-simple-chat.packages.${system}.default ];
-# NixOS 上以 systemd 服务常驻运行：
+# Run it persistently as a systemd service on NixOS:
 #   imports = [ inputs.super-simple-chat.nixosModules.super-simple-chat ];
 #   services.super-simple-chat.enable = true;
-# 本地开发：nix build . # 然后 ./result/bin/super-simple-chat
+# Local development: nix build . # then ./result/bin/super-simple-chat
 
 {
-  description = "超轻量级纯静态聊天工具（super-simple-chat）";
+  description = "Ultra-lightweight pure-static chat tool (super-simple-chat)";
 
   inputs = {
-    # 锁定的 nixpkgs unstable 版本（见 flake.lock），保证包的可复现构建
+    # Pinned nixpkgs unstable revision (see flake.lock), keeping the package build reproducible
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    # nixpkgs unstable 已不再支持 Intel macOS，x86_64-darwin 包改用
-    # 最后一个仍支持它的 Darwin 发行分支
+    # nixpkgs unstable no longer supports Intel macOS, so the x86_64-darwin package uses
+    # the last Darwin release branch that still supports it
     nixpkgs-darwin-x64.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
   };
 
@@ -36,16 +36,16 @@
           pkgs = (nixpkgsFor system).legacyPackages.${system};
         in
         {
-          # 把 flake 自身作为源码传入：nix 直接用 flake fetcher 取回的那份源码
-          # （git 输入 → 按 rev 锁定的干净检出；path: 输入 → 整个工作目录），
-          # 不用 lib.fileset.gitTracked（后者在 path: 输入下会报错）
+          # Pass the flake itself as the source: nix uses exactly the source fetched by the flake fetcher
+          # (git input → a clean checkout pinned to the rev; path: input → the whole working directory),
+          # and not lib.fileset.gitTracked (which errors on a path: input)
           super-simple-chat = pkgs.callPackage ./package.nix { src = self; };
-          # default 别名：让 nix build . / nix run . 可以不带包名直接构建
+          # default alias: lets nix build . / nix run . build without naming a package
           default = self.packages.${system}.super-simple-chat;
         });
 
-      # NixOS 模块：把静态文件服务注册为 systemd 服务。
-      # 模块与目标系统无关（包引用在求值期由 config.nixpkgs.system 决定），故不随系统嵌套
+      # NixOS module: registers the static file server as a systemd service.
+      # The module is target-system agnostic (the package reference is resolved by config.nixpkgs.system at eval time), so it is not nested per system
       nixosModules.super-simple-chat =
         { config, lib, ... }:
         {
@@ -55,11 +55,11 @@
               options.port = lib.mkOption {
                 type = lib.types.port;
                 default = 9998;
-                description = "监听端口（服务固定绑定 127.0.0.1）";
+                description = "Listen port (the service always binds to 127.0.0.1)";
               };
             };
             default = { };
-            description = "以 systemd 服务形式运行 super-simple-chat 静态文件服务器。";
+            description = "Run the super-simple-chat static file server as a systemd service.";
           };
 
           config = lib.mkIf config.services.super-simple-chat.enable {
@@ -70,7 +70,7 @@
               serviceConfig = {
                 ExecStart =
                   "${lib.getExe self.packages.${config.nixpkgs.system}.super-simple-chat} --port ${toString config.services.super-simple-chat.port}";
-                # 站点是只读静态文件，服务自身无任何状态 → 动态用户即可
+                # The site is read-only static files and the service itself is stateless → a dynamic user is enough
                 DynamicUser = true;
                 Restart = "on-failure";
                 RestartSec = 2;

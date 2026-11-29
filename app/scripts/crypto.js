@@ -1,27 +1,31 @@
 /*
- * crypto.js — Crypto 模块：会话加密的 Web Crypto 封装（AES-256-GCM + PBKDF2-SHA256），零依赖。
+ * crypto.js — Crypto module: Web Crypto wrapper for session encryption (AES-256-GCM + PBKDF2-SHA256), zero dependencies.
  *
- * 密钥派生：PBKDF2-SHA256(密码, 每会话随机盐, 固定迭代次数) → AES-256 原始密钥。
- * 记录加密：每条记录 JSON 序列化后 AES-GCM 加密（随机 12 字节 IV，tag 128 位），密文 base64 存储。
- * 密码校验：用会话密钥加密一段固定哨兵明文存入会话记录；解锁时重新解密比对
- *（GCM 认证失败或比对不符 = 密码错误，无需单独存储密码哈希）。
- * 本模块只做纯加密运算与编解码，不接触 IndexedDB / DOM / 界面文案。
+ * Key derivation: PBKDF2-SHA256(password, per-session random salt, fixed iteration count) → raw AES-256 key.
+ * Record encryption: each record is JSON-serialized and then AES-GCM encrypted (random 12-byte IV, 128-bit tag);
+ * the ciphertext is stored as base64.
+ * Password check: a fixed sentinel plaintext is encrypted with the session key and stored in the session record;
+ * unlocking re-decrypts it and compares (GCM authentication failure or a mismatch means a wrong password, so no
+ * separate password hash needs to be stored).
+ * This module only performs pure cryptographic operations and encoding/decoding; it never touches IndexedDB, the DOM
+ * or UI strings.
  */
 (function () {
   'use strict';
 
   window.SSC = window.SSC || {};
 
-  var ITERATIONS = 210000;   /* PBKDF2 迭代次数（OWASP 2024 对 PBKDF2-SHA256 的基准建议） */
-  var SALT_LEN = 16;         /* 随机盐长度（字节） */
-  var IV_LEN = 12;           /* AES-GCM 标准 IV 长度（字节） */
-  var SENTINEL = 'ssc-locked-v1'; /* 密码校验用的固定哨兵明文 */
+  var ITERATIONS = 210000;   /* PBKDF2 iteration count (OWASP 2024 baseline recommendation for PBKDF2-SHA256) */
+  var SALT_LEN = 16;         /* random salt length (bytes) */
+  var IV_LEN = 12;           /* standard AES-GCM IV length (bytes) */
+  var SENTINEL = 'ssc-locked-v1'; /* fixed sentinel plaintext used for the password check */
 
   var Crypto = {};
 
   /**
-   * 取 SubtleCrypto 实例（缺失时返回 null）。
-   * 注意：crypto.subtle 仅在安全上下文（https / localhost）可用，纯 http 远程页面上为 undefined。
+   * Get the SubtleCrypto instance (returns null when unavailable).
+   * Note: crypto.subtle is only available in secure contexts (https / localhost); it is undefined on plain
+   * http remote pages.
    * @returns {SubtleCrypto|null}
    */
   function subtle() {
@@ -29,8 +33,10 @@
   }
 
   /**
-   * 当前浏览器是否支持本模块所需的全部加密能力（安全上下文下的 PBKDF2 + AES-GCM）。
-   * @returns {boolean} true = 可用（加密功能应启用）；false = 不可用（界面应提示不可用）
+   * Whether the current browser supports all crypto capabilities this module needs (PBKDF2 + AES-GCM in a
+   * secure context).
+   * @returns {boolean} true = available (encryption features should be enabled); false = unavailable (the UI
+   * should report that it is unavailable)
    */
   Crypto.supported = function () {
     var s = subtle();
@@ -38,9 +44,9 @@
   };
 
   /**
-   * 字节数组转 base64 字符串。
-   * @param {Uint8Array} bytes 字节数组
-   * @returns {string} base64 字符串
+   * Convert a byte array to a base64 string.
+   * @param {Uint8Array} bytes byte array
+   * @returns {string} base64 string
    */
   Crypto.bytesToB64 = function (bytes) {
     var bin = '';
@@ -49,9 +55,9 @@
   };
 
   /**
-   * base64 字符串转字节数组。
-   * @param {string} s base64 字符串
-   * @returns {Uint8Array} 解码后的字节数组
+   * Convert a base64 string to a byte array.
+   * @param {string} s base64 string
+   * @returns {Uint8Array} decoded byte array
    */
   Crypto.b64ToBytes = function (s) {
     var bin = atob(s);
@@ -61,8 +67,8 @@
   };
 
   /**
-   * 生成随机盐（16 字节，crypto.getRandomValues）。
-   * @returns {Promise<string>} 盐的 base64 表示
+   * Generate a random salt (16 bytes via crypto.getRandomValues).
+   * @returns {Promise<string>} base64 representation of the salt
    */
   Crypto.randomSalt = function () {
     return new Promise(function (resolve, reject) {
@@ -75,11 +81,12 @@
   };
 
   /**
-   * 由密码与盐派生 AES-256-GCM 原始密钥（PBKDF2-SHA256，固定迭代次数；同一密码+盐恒定得到同一密钥）。
-   * @param {string} password 用户密码
-   * @param {string} saltB64 盐（randomSalt 的产物）
-   * @returns {Promise<CryptoKey>} AES-GCM 256 密钥（可 encrypt / decrypt）
-   * @throws 浏览器不支持 Web Crypto 或派生失败时 reject
+   * Derive a raw AES-256-GCM key from a password and a salt (PBKDF2-SHA256, fixed iteration count; the same
+   * password + salt always yields the same key).
+   * @param {string} password user password
+   * @param {string} saltB64 salt (output of randomSalt)
+   * @returns {Promise<CryptoKey>} AES-GCM 256 key (usable for encrypt / decrypt)
+   * @throws rejects when the browser lacks Web Crypto support or derivation fails
    */
   Crypto.deriveKey = async function (password, saltB64) {
     var s = subtle();
@@ -95,10 +102,10 @@
   };
 
   /**
-   * 加密任意可 JSON 化值：JSON 序列化 → AES-GCM（随机 IV）。
-   * @param {CryptoKey} key AES-GCM 密钥
-   * @param {*} obj 要加密的值（经 JSON 序列化）
-   * @returns {Promise<{iv: string, ct: string}>} iv / ct 均为 base64 字符串
+   * Encrypt any JSON-serializable value: JSON serialize → AES-GCM (random IV).
+   * @param {CryptoKey} key AES-GCM key
+   * @param {*} obj value to encrypt (JSON-serialized first)
+   * @returns {Promise<{iv: string, ct: string}>} both iv and ct are base64 strings
    */
   Crypto.seal = async function (key, obj) {
     var s = subtle();
@@ -113,11 +120,12 @@
   };
 
   /**
-   * 解密 seal 的产物（GCM 认证：密钥不符 / 数据被篡改时解密失败）。
-   * @param {CryptoKey} key AES-GCM 密钥
-   * @param {{iv: string, ct: string}} env 加密封套（seal 的产物）
-   * @returns {Promise<*>} 解密并 JSON 还原后的原值
-   * @throws 认证失败（错误密钥）、数据损坏或 JSON 非法时 reject
+   * Decrypt the output of seal (GCM authentication: decryption fails when the key does not match or the data
+   * has been tampered with).
+   * @param {CryptoKey} key AES-GCM key
+   * @param {{iv: string, ct: string}} env encryption envelope (output of seal)
+   * @returns {Promise<*>} original value after decryption and JSON parsing
+   * @throws rejects on authentication failure (wrong key), corrupted data or invalid JSON
    */
   Crypto.open = async function (key, env) {
     var s = subtle();
@@ -130,10 +138,10 @@
   };
 
   /**
-   * 生成哨兵密文（密码校验凭据）：加密固定哨兵明文。
-   * 格式：base64(iv) + ':' + base64(ct)。
-   * @param {CryptoKey} key AES-GCM 密钥
-   * @returns {Promise<string>} 哨兵密文字符串
+   * Create the sentinel ciphertext (password verification credential): encrypt the fixed sentinel plaintext.
+   * Format: base64(iv) + ':' + base64(ct).
+   * @param {CryptoKey} key AES-GCM key
+   * @returns {Promise<string>} sentinel ciphertext string
    */
   Crypto.makeSentinel = async function (key) {
     var r = await Crypto.seal(key, SENTINEL);
@@ -141,11 +149,12 @@
   };
 
   /**
-   * 校验哨兵密文（等价于校验密码）：用密钥解密并与固定哨兵明文比对。
-   * 解密失败（GCM 认证不通过）或比对不符一律返回 false，不抛错。
-   * @param {CryptoKey} key 由待验证密码派生的 AES-GCM 密钥
-   * @param {string} sentinel makeSentinel 的产物（'iv:ct' 格式）
-   * @returns {Promise<boolean>} true = 密码正确
+   * Verify the sentinel ciphertext (equivalent to verifying the password): decrypt it with the key and compare
+   * it against the fixed sentinel plaintext.
+   * Decryption failure (GCM authentication failure) or a mismatch always returns false; it never throws.
+   * @param {CryptoKey} key AES-GCM key derived from the password to verify
+   * @param {string} sentinel output of makeSentinel ('iv:ct' format)
+   * @returns {Promise<boolean>} true = correct password
    */
   Crypto.verifySentinel = async function (key, sentinel) {
     var p = String(sentinel || '').indexOf(':');

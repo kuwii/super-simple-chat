@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /*
- * mock-llm — 零依赖（仅 Node.js 内置模块）的 OpenAI 兼容 Chat Completions mock 服务，
- * 用于 super-simple-chat 前端的本地端到端测试：不消耗真实 LLM token、请求不出本机。
+ * mock-llm — a zero-dependency (Node.js built-in modules only) OpenAI-compatible Chat Completions mock server,
+ * for local end-to-end testing of the super-simple-chat frontend: it consumes no real LLM tokens and requests never leave the machine.
  *
- * 两组端点：
- * - LLM 端点：POST /v1/chat/completions（亦接受不带 /v1 前缀的 /chat/completions），
- *   OpenAI 兼容的 SSE 流式 / 非流式响应，应答内容由"当前行为"决定；
- * - 控制端点：/__mock/*（设定行为、查行为、查请求日志、重置），供测试脚本/agent 用 curl 驱动。
+ * Two groups of endpoints:
+ * - LLM endpoint: POST /v1/chat/completions (also accepts /chat/completions without the /v1 prefix),
+ *   OpenAI-compatible SSE streaming / non-streaming responses, with the reply determined by the "current behavior";
+ * - Control endpoints: /__mock/* (set behavior, inspect behavior, inspect request log, reset), driven with curl by test scripts/agents.
  *
- * 用法：node dev/mock-llm/index.js [--port 8787] [--host 127.0.0.1]
- * 详细说明见同目录 README.md。
+ * Usage: node dev/mock-llm/index.js [--port 8787] [--host 127.0.0.1]
+ * See README.md in the same directory for details.
  */
 'use strict';
 
@@ -17,21 +17,21 @@ var http = require('http');
 var Behavior = require('./behavior');
 
 var DEFAULT_PORT = 8787;
-var DEFAULT_HOST = '127.0.0.1'; /* 仅回环，保证数据不出本机 */
-var MAX_BODY_BYTES = 10 * 1024 * 1024; /* 请求体上限 10MB（图片 base64 也不会超过） */
-var MAX_LOG = 100; /* 请求日志保留条数 */
+var DEFAULT_HOST = '127.0.0.1'; /* loopback only, so data never leaves the machine */
+var MAX_BODY_BYTES = 10 * 1024 * 1024; /* request body limit of 10MB (image base64 never exceeds it either) */
+var MAX_LOG = 100; /* number of request log entries kept */
 
-/* ---------------- 运行状态 ---------------- */
+/* ---------------- Runtime state ---------------- */
 
-var behavior = Object.assign({}, Behavior.DEFAULT_BEHAVIOR); /* 当前行为 */
-var timesLeft = null; /* 当前行为剩余生效次数；null = 无限 */
-var requestLog = []; /* 最近 LLM 请求记录（最旧在前） */
-var seq = 0; /* 请求序号，单调递增，用于 chunk id 与日志对应 */
+var behavior = Object.assign({}, Behavior.DEFAULT_BEHAVIOR); /* current behavior */
+var timesLeft = null; /* how many times the current behavior still applies; null = unlimited */
+var requestLog = []; /* recent LLM request records (oldest first) */
+var seq = 0; /* request sequence number, monotonically increasing, used to correlate chunk ids with log entries */
 
 /**
- * 解析命令行参数。
- * @param {string[]} argv process.argv 去掉前两项后的部分
- * @returns {{host: string, port: number}} 监听地址与端口；遇到 -h/--help 打印用法并退出
+ * Parse the command-line arguments.
+ * @param {string[]} argv process.argv without its first two entries
+ * @returns {{host: string, port: number}} listen address and port; on -h/--help the usage is printed and the process exits
  */
 function parseArgs(argv) {
   var host = DEFAULT_HOST;
@@ -69,11 +69,11 @@ function parseArgs(argv) {
   return { host: host, port: port };
 }
 
-/* ---------------- HTTP 工具 ---------------- */
+/* ---------------- HTTP helpers ---------------- */
 
 /**
- * 给响应附加 CORS 头（页面来自静态服务端口，与 mock 端口跨源）。
- * @param {import('http').ServerResponse} res HTTP 响应对象
+ * Attach CORS headers to the response (the page is served from the static site port and is cross-origin to the mock port).
+ * @param {import('http').ServerResponse} res HTTP response object
  * @returns {void}
  */
 function applyCors(res) {
@@ -83,10 +83,10 @@ function applyCors(res) {
 }
 
 /**
- * 以 JSON 形式应答（附带 CORS 头）。
- * @param {import('http').ServerResponse} res HTTP 响应对象
- * @param {number} status HTTP 状态码
- * @param {object} obj 任意可序列化对象
+ * Respond with JSON (including the CORS headers).
+ * @param {import('http').ServerResponse} res HTTP response object
+ * @param {number} status HTTP status code
+ * @param {object} obj any serializable object
  * @returns {void}
  */
 function sendJson(res, status, obj) {
@@ -96,10 +96,10 @@ function sendJson(res, status, obj) {
 }
 
 /**
- * 读取请求体全文（带大小上限，超限即断开并抛错）。
- * @param {import('http').IncomingMessage} req HTTP 请求对象
- * @returns {Promise<string>} 请求体文本（空 body 为空串）
- * @throws {Error} body 超过 MAX_BODY_BYTES 时
+ * Read the whole request body (with a size limit; when exceeded the request is destroyed and an error is thrown).
+ * @param {import('http').IncomingMessage} req HTTP request object
+ * @returns {Promise<string>} request body text (an empty body yields an empty string)
+ * @throws {Error} when the body exceeds MAX_BODY_BYTES
  */
 function readBody(req) {
   return new Promise(function (resolve, reject) {
@@ -119,12 +119,12 @@ function readBody(req) {
   });
 }
 
-/* ---------------- 行为状态操作 ---------------- */
+/* ---------------- Behavior state operations ---------------- */
 
 /**
- * 每次 LLM 请求应答完成后调用：若当前行为限定了生效次数则递减，
- * 耗尽时恢复默认行为并清零。
- * @returns {void} 无限次行为（timesLeft 为 null）时无操作
+ * Called after each LLM response completes: when the current behavior is limited to a number of uses, decrement it and, once
+ * exhausted, restore the default behavior and reset the counter.
+ * @returns {void} no-op for unlimited behaviors (timesLeft is null)
  */
 function decrementTimes() {
   if (timesLeft == null) return;
@@ -136,15 +136,15 @@ function decrementTimes() {
   }
 }
 
-/* ---------------- LLM 端点 ---------------- */
+/* ---------------- LLM endpoint ---------------- */
 
 /**
- * 处理 POST /v1/chat/completions（及 /chat/completions）：
- * 记录请求 → 校验 Bearer（如行为要求）→ 按当前行为应答
- *（http-error 模式回 JSON 错误；stream !== false 走 SSE，否则回完整 JSON）。
- * @param {import('http').IncomingMessage} req HTTP 请求对象
- * @param {import('http').ServerResponse} res HTTP 响应对象
- * @returns {void} 异步处理，结果通过 res 写出
+ * Handle POST /v1/chat/completions (and /chat/completions):
+ * log the request → validate the Bearer token (when the behavior requires it) → reply according to the current behavior
+ * (http-error mode returns a JSON error; stream !== false uses SSE, otherwise a complete JSON body is returned).
+ * @param {import('http').IncomingMessage} req HTTP request object
+ * @param {import('http').ServerResponse} res HTTP response object
+ * @returns {void} handled asynchronously, the result is written through res
  */
 function handleChat(req, res) {
   readBody(req).then(function (raw) {
@@ -189,7 +189,7 @@ function handleChat(req, res) {
       return sendJson(res, 200, Behavior.buildNonStream(behavior, body, id));
     }
 
-    /* SSE 流式响应 */
+    /* SSE streaming response */
     applyCors(res);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -210,15 +210,15 @@ function handleChat(req, res) {
   });
 }
 
-/* ---------------- 控制端点 ---------------- */
+/* ---------------- Control endpoints ---------------- */
 
 /**
- * 处理 /__mock/* 控制端点。
- * @param {string} path 请求路径（不含查询串）
- * @param {URL} url 解析后的 URL（读取查询参数用）
- * @param {import('http').IncomingMessage} req HTTP 请求对象
- * @param {import('http').ServerResponse} res HTTP 响应对象
- * @returns {boolean} true 表示路径已匹配并由本函数应答；false 表示未匹配（走 404）
+ * Handle the /__mock/* control endpoints.
+ * @param {string} path request path (without the query string)
+ * @param {URL} url parsed URL (used to read query parameters)
+ * @param {import('http').IncomingMessage} req HTTP request object
+ * @param {import('http').ServerResponse} res HTTP response object
+ * @returns {boolean} true means the path matched and was answered by this function; false means no match (falls through to 404)
  */
 function handleControl(path, url, req, res) {
   if (path === '/__mock/health') {
@@ -263,7 +263,7 @@ function handleControl(path, url, req, res) {
     var n = parseInt(url.searchParams.get('n') || '20', 10);
     if (!Number.isInteger(n) || n < 1) n = 20;
     if (n > MAX_LOG) n = MAX_LOG;
-    sendJson(res, 200, { requests: requestLog.slice(-n).reverse() }); /* 最新在前 */
+    sendJson(res, 200, { requests: requestLog.slice(-n).reverse() }); /* newest first */
     return true;
   }
   if (path === '/__mock/requests/last') {
@@ -286,12 +286,12 @@ function handleControl(path, url, req, res) {
   return false;
 }
 
-/* ---------------- 路由与启动 ---------------- */
+/* ---------------- Routing and startup ---------------- */
 
 /**
- * 总路由：分发 OPTIONS 预检、LLM 端点、控制端点，其余回 404 JSON。
- * @param {import('http').IncomingMessage} req HTTP 请求对象
- * @param {import('http').ServerResponse} res HTTP 响应对象
+ * Main router: dispatches OPTIONS preflight, the LLM endpoint and the control endpoints; everything else gets a 404 JSON response.
+ * @param {import('http').IncomingMessage} req HTTP request object
+ * @param {import('http').ServerResponse} res HTTP response object
  * @returns {void}
  */
 function handleRequest(req, res) {
@@ -310,7 +310,7 @@ function handleRequest(req, res) {
 var args = parseArgs(process.argv.slice(2));
 var server = http.createServer(handleRequest);
 server.on('error', function (err) {
-  /* 端口被占用等启动错误：直接退出，避免与既有服务混淆（与 bin/super-simple-chat 的行为一致） */
+  /* startup error such as a port in use: exit directly to avoid confusion with an existing service (same behavior as bin/super-simple-chat) */
   if (err.code === 'EADDRINUSE') {
     console.error('[mock-llm] port ' + args.port + ' is already in use; try another port with --port');
     process.exit(1);

@@ -1,6 +1,6 @@
 .pi/
 .playwright-mcp/
 
-# nix 本地构建产物（nix build 的输出链接与临时构建目录）
+# local nix build artifacts (the output links of nix build and the temporary build directory)
 result
 .nix-build/

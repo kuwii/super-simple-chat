@@ -1,20 +1,24 @@
 /*
- * app.js — App 模块：内存状态与操作（send / stop / 会话管理 / 模型管理），程序入口与启动。
+ * app.js — App module: in-memory state and operations (send / stop / session management / model management), program
+ * entry and startup.
  *
- * Schema：
- * - 会话与消息持久化到 IndexedDB（SSC.DB）；会话内消息为树：
- *   每会话一个 placeholder 根节点（role:'root'），节点双向指针（parentId + children），
- *   会话记录持有 rootId / leafId（leafId = 当前分支末端）
- * - 特殊消息 role 'summary'：上下文压缩记录。请求输入预估超出上下文窗口一定比例（缺省 80%）时，
- *   先调用 LLM 把旧对话压缩为摘要，插入 summary 节点并以其内容为上下文继续对话；
- *   请求体只含最后一个「完整」压缩记录（包装成 system 消息）及其之后的消息；
- *   不完整的压缩记录（内容为空 / 被中断 / 出错，可能只留半截摘要）不作为截断点，
- *   自动回退到上一条完整摘要（或完整历史）继续生成，避免静默丢失早期上下文
- * - 模型配置持久化到 IndexedDB（models 表）；活动模型指针存 localStorage
- * - 流式生成：内存累积 + 节流 checkpoint（message-cache 存储）；
- *   定稿（完成/停止/出错）单事务写入 messages 并删除 checkpoint
- * - 启动时对账 message-cache 残留 → 物化为 interrupted 的助手消息（保留进度，不续流）
- * - 主题偏好、界面语言偏好与活动会话指针存 localStorage
+ * Schema:
+ * - Sessions and messages are persisted in IndexedDB (SSC.DB); messages inside a session form a tree:
+ *   each session has one placeholder root node (role:'root'), nodes hold bidirectional pointers (parentId + children),
+ *   and the session record holds rootId / leafId (leafId = the end of the current branch)
+ * - Special message role 'summary': context-compression record. When the estimated request input exceeds a certain
+ *   fraction of the context window (80% by default), the old conversation is first compressed into a summary by
+ *   calling the LLM, a summary node is inserted, and the conversation continues from its content;
+ *   the request body contains only the last "complete" compression record (wrapped as a system message) and the
+ *   messages after it; incomplete compression records (empty content / interrupted / failed, possibly only a half-written
+ *   summary) are not used as a cut point, so generation automatically falls back to the previous complete summary (or the
+ *   full history), avoiding silently losing early context
+ * - Model configs are persisted in IndexedDB (models store); the active-model pointer lives in localStorage
+ * - Streaming generation: accumulate in memory + throttled checkpoints (message-cache store);
+ *   finalize (done/stopped/failed) writes into messages and deletes the checkpoint in a single transaction
+ * - On startup, leftover message-cache records are reconciled → materialized as interrupted assistant messages
+ *   (progress kept, no resume)
+ * - Theme preference, UI language preference and the active-session pointer live in localStorage
  */
 (function () {
   'use strict';
@@ -23,43 +27,43 @@
 
   var App = {};
 
-  var ACTIVE_KEY = 'ssc.activeSession.v1';   /* 活动会话指针（UI 偏好；启动校验失效则回退） */
-  var ACTIVE_MODEL_KEY = 'ssc.activeModel.v1'; /* 活动模型指针（UI 偏好；启动校验失效则回退到第一个模型） */
-  var CHECK_INTERVAL_MS = 1500;   /* checkpoint 最小间隔 */
-  var CHECK_MIN_GROWTH = 40;      /* checkpoint 最小新增字符数（正文+思考） */
-  var MAX_CONTEXT_WINDOW = 999999999; /* 上下文窗口大小上限（9 位数字，与表单 maxLength 一致） */
-  var COMPRESSION_THRESHOLD = 0.8; /* 上下文压缩触发阈值：待发送请求的预估输入超过上下文窗口的 80% 时先压缩 */
-  var MIN_MEASURE_MS = 200; /* 解码速度最短可测时长（ms）：解码窗口短于此值（如极短回复）时速度不可靠，不显示 */
-  var EST_IMAGE_TOKENS = 1000; /* 单张图片的粗略 token 开销（视觉 token 随编码器差异很大，仅用于上下文预估，非精确值） */
-  var MIN_PASSWORD_LEN = 4; /* 会话加密密码最短长度（与 UI 字段 minLength 一致，此处为防御性复检） */
+  var ACTIVE_KEY = 'ssc.activeSession.v1';   /* active session pointer (a UI preference; falls back when invalid at startup) */
+  var ACTIVE_MODEL_KEY = 'ssc.activeModel.v1'; /* active model pointer (a UI preference; falls back to the first model when invalid at startup) */
+  var CHECK_INTERVAL_MS = 1500;   /* minimum checkpoint interval */
+  var CHECK_MIN_GROWTH = 40;      /* minimum number of new characters for a checkpoint (body + reasoning) */
+  var MAX_CONTEXT_WINDOW = 999999999; /* upper bound of the context window size (9 digits, matching the form maxLength) */
+  var COMPRESSION_THRESHOLD = 0.8; /* context-compression trigger threshold: compress first when the estimated input of the pending request exceeds 80% of the context window */
+  var MIN_MEASURE_MS = 200; /* shortest measurable decode window (ms): when the decode window is shorter than this (e.g. a very short reply) the speed is unreliable and not shown */
+  var EST_IMAGE_TOKENS = 1000; /* rough token cost of a single image (vision tokens vary widely by encoder; used only for context estimates, not an exact value) */
+  var MIN_PASSWORD_LEN = 4; /* minimum session encryption password length (matches the UI field minLength; this is a defensive re-check) */
 
-  /* 上下文压缩相关的提示词（摘要包装语与压缩指令）为发给 LLM 的自然语言文本，
-     与其它界面文案一样按当前语言取自 SSC.I18n（键：summaryPrefix / summarySuffix / compressionPrompt），
-     设计说明见 i18n.js 中对应键上方注释。 */
+  /* The context-compression prompts (summary wrapper text and compression instruction) are natural-language texts sent to
+     the LLM; like other UI texts they come from SSC.I18n in the current language (keys: summaryPrefix / summarySuffix /
+     compressionPrompt). The design notes are in the comments above the corresponding keys in i18n.js. */
 
-  /* 内存状态（streaming/abort 等为运行时字段，不落盘） */
+  /* in-memory state (streaming/abort etc. are runtime fields, never persisted) */
   var state = {
     models: [],
     activeModelId: null,
-    sessions: [],           // 元数据 [{id, title, createdAt, updatedAt, rootId, leafId}]
+    sessions: [],           // metadata [{id, title, createdAt, updatedAt, rootId, leafId}]
     activeSessionId: null,
-    activeCache: null,      // Map<nodeId, node>：活跃会话全部节点（含 placeholder 根）
+    activeCache: null,      // Map<nodeId, node>: all nodes of the active session (including the placeholder root)
     streaming: false,
     stopRequested: false,
     abort: null,
-    editingNode: null,    // 正在编辑的 user 节点 id（纯内存，不持久化）
-    dbBroken: false         // IndexedDB 不可用：纯内存模式（不持久化）
+    editingNode: null,    // id of the user node being edited (memory only, never persisted)
+    dbBroken: false         // IndexedDB unavailable: in-memory-only mode (nothing is persisted)
   };
 
-  /* 进行中的流：{ node, handle, buf:{content,thinking}, rec, lastCk, usage, onSettled,
-     t0, firstTok, lastTok }（t0/firstTok/lastTok 为 performance.now() 计时：请求起点 / 首个增量 / 末个增量到达） */
+  /* In-flight stream: { node, handle, buf:{content,thinking}, rec, lastCk, usage, onSettled,
+     t0, firstTok, lastTok } (t0/firstTok/lastTok are performance.now() timings: request start / first delta / last delta arrival) */
   var stream = null;
 
-  /* ---------- 入口 ---------- */
+  /* ---------- Entry ---------- */
 
   /**
-   * 程序启动入口：构建 UI、绑定全部事件处理器、初始化主题，
-   * 注册 pagehide/visibilitychange 落盘与编辑态离开确认，最后执行启动流程 bootstrap。
+   * Program startup entry: build the UI, bind all event handlers, initialize the theme, register the pagehide/visibilitychange
+   * persistence and the leave confirmation for edit mode, then run the startup flow bootstrap.
    * @returns {void}
    */
   App.init = function () {
@@ -100,23 +104,23 @@
 
     App.initTheme();
 
-    /* 页面隐藏/关闭时尽力把流式进度 checkpoint 落盘 */
-    /* 页面隐藏/关闭时尽力把流式进度 checkpoint 落盘 */
+    /* best effort: persist streaming progress checkpoints when the page is hidden or closed */
+    /* best effort: persist streaming progress checkpoints when the page is hidden or closed */
     window.addEventListener('pagehide', function () {
-      /* 页面隐藏/关闭：有进行中流则强制落盘 checkpoint */
+      /* page hidden/closed: force a checkpoint write when a stream is in flight */
       if (stream) doCheckpoint(true);
     });
     if (document.addEventListener) {
       document.addEventListener('visibilitychange', function () {
-        /* 标签页切到后台：有进行中流则强制落盘 checkpoint */
+        /* tab moved to the background: force a checkpoint write when a stream is in flight */
         if (document.visibilityState === 'hidden' && stream) doCheckpoint(true);
       });
     }
 
-    /* 关闭/刷新标签页：编辑态不落盘、输入框待发送图片为纯内存（刷新即丢失），均触发浏览器离开确认提示 */
-    /* 关闭/刷新标签页：编辑态不落盘、输入框待发送图片为纯内存（刷新即丢失），均触发浏览器离开确认提示 */
+    /* closing/refreshing the tab: edit mode is not persisted and pending input images are memory only (lost on refresh), so the browser leave confirmation is triggered */
+    /* closing/refreshing the tab: edit mode is not persisted and pending input images are memory only (lost on refresh), so the browser leave confirmation is triggered */
     window.addEventListener('beforeunload', function (e) {
-      /* 编辑中（修改未发送）或输入框有待发送图片时阻止静默离开，触发浏览器确认 */
+      /* editing (unsent changes) or pending input images: block a silent leave and trigger the browser confirmation */
       if (state.editingNode || SSC.UI.getPendingImages().length) {
         e.preventDefault();
         e.returnValue = '';
@@ -126,11 +130,12 @@
     bootstrap();
   };
 
-  /* ---------- 启动 ---------- */
+  /* ---------- Startup ---------- */
 
   /**
-   * 启动流程：打开数据库 → 载入会话/模型 → 恢复活动会话指针 → 对账残留 checkpoint → 渲染主界面。
-   * IndexedDB 不可用或读盘失败时降级：dbBroken=true，按纯内存（全新）模式继续。
+   * Startup flow: open the database → load sessions/models → restore the active-session pointer → reconcile leftover checkpoints →
+   * render the main view.
+   * Degrades when IndexedDB is unavailable or reading fails: dbBroken=true and it continues in in-memory (fresh) mode.
    * @returns {Promise<void>}
    */
   async function bootstrap() {
@@ -147,7 +152,7 @@
       state.models = await SSC.DB.listModels();
       loadActiveModelId();
 
-      /* activeSessionId：读 localStorage；命中现有会话才采用，否则取列表第一个（updatedAt 最新） */
+      /* activeSessionId: read from localStorage; only used when it matches an existing session, otherwise the first (most recently updated) session is taken */
       var savedActive = null;
       try { savedActive = window.localStorage.getItem(ACTIVE_KEY); } catch (e) { savedActive = null; }
       state.activeSessionId = null;
@@ -160,7 +165,7 @@
       if (!state.activeSessionId && state.sessions.length) {
         state.activeSessionId = state.sessions[0].id;
       }
-      saveActiveSession(); /* 规整陈旧指针 */
+      saveActiveSession(); /* normalize a stale pointer */
 
       await reconcilePending();
 
@@ -168,10 +173,10 @@
         SSC.UI.showMain();
         SSC.UI.setModelOptions(state.models, state.activeModelId);
         SSC.UI.setSessions(state.sessions, state.activeSessionId);
-        syncUnlockUI(); /* 启动时均无已解锁会话（内存密钥不持久化） */
+        syncUnlockUI(); /* nothing is unlocked at startup (memory keys are not persisted) */
         await loadActiveSession();
       }
-      /* 无已存模型：保留设置引导页（会话已在 IDB 中持久化） */
+      /* no saved model yet: keep the settings onboarding page (sessions are already persisted in IDB) */
     } catch (e) {
       console.warn('[ssc] 读取持久化数据失败，按全新状态启动：', e);
       state.dbBroken = true;
@@ -186,12 +191,12 @@
         SSC.UI.setSessions(state.sessions, state.activeSessionId);
       }
     }
-    syncModelImageSupportUI(); /* 输入区图片提示依赖活动模型能力状态 */
+    syncModelImageSupportUI(); /* the input-area image hint depends on the active model capability state */
   }
 
   /**
-   * 对账 message-cache 残留（崩溃时未定稿的流）→ 物化为 interrupted 助手消息；
-   * 所属会话已不存在的残留直接丢弃。
+   * Reconcile leftover message-cache records (streams not finalized due to a crash) → materialize them as interrupted assistant
+   * messages; leftovers whose session no longer exists are simply dropped.
    * @returns {Promise<void>}
    */
   async function reconcilePending() {
@@ -207,9 +212,10 @@
   }
 
   /**
-   * 载入活跃会话的全部节点到内存（state.activeCache，一次范围读），
-   * 校验 leafId 合法性（缺失时回退到父节点或根并落盘）并渲染当前分支。
-   * 会话加密而当前页面未解锁时不加载任何消息内容，改显示锁屏面板。
+   * Load all nodes of the active session into memory (state.activeCache, one range read), validate the leafId (falling back to the
+   * parent node or the root and persisting that when missing) and render the current branch.
+   * When the session is encrypted and the current page is locked, no message content is loaded and the lock screen panel is shown
+   * instead.
    * @returns {Promise<void>}
    */
   async function loadActiveSession() {
@@ -217,11 +223,11 @@
     state.activeCache = new Map();
     SSC.UI.clearMessages();
     if (!s) {
-      SSC.UI.clearLock(); /* 无会话：恢复消息区 / 输入区 */
+      SSC.UI.clearLock(); /* no session: restore the message area / input area */
       refreshContextInfo();
       return;
     }
-    /* 加密而未解锁：显示锁屏（不读盘，消息内容仅能经密码解封） */
+    /* encrypted and locked: show the lock screen (no disk read; message content can only be unsealed with the password) */
     if (s.encrypted && !SSC.DB.isUnlocked(s.id)) {
       SSC.UI.setLock(sessionDisplayName(s));
       refreshContextInfo();
@@ -231,7 +237,7 @@
     if (!state.dbBroken) {
       state.activeCache = await SSC.DB.loadSessionMessages(s.id);
     }
-    /* 防御：leafId 指向缺失节点（事务保证下正常不会出现）→ 回退到其父或根 */
+    /* defensive: leafId points at a missing node (should not happen given the transaction guarantees) → fall back to its parent or the root */
     if (s.leafId && !state.activeCache.has(s.leafId)) {
       var parent = null;
       state.activeCache.forEach(function (n) {
@@ -243,10 +249,11 @@
     renderBranch(s);
   }
 
-  /* ---------- 设置 / 模型配置（models 表持久化；活动模型指针在 localStorage） ---------- */
+  /* ---------- Settings / model config (persisted in the models store; the active-model pointer lives in localStorage) ---------- */
 
   /**
-   * 读取活动模型指针（localStorage）；指针失效/陈旧时回退到第一个模型，写入 state.activeModelId。
+   * Read the active-model pointer (localStorage); when it is invalid/stale, fall back to the first model and write
+   * state.activeModelId.
    * @returns {void}
    */
   function loadActiveModelId() {
@@ -259,7 +266,8 @@
   }
 
   /**
-   * 持久化活动模型指针到 localStorage；无活动模型时移除指针（陈旧指针由启动回退自愈）。
+   * Persist the active-model pointer to localStorage; without an active model the pointer is removed (a stale pointer self-heals
+   * through the startup fallback).
    * @returns {void}
    */
   function saveActiveModelId() {
@@ -272,7 +280,8 @@
   }
 
   /**
-   * 持久化活动会话指针到 localStorage；无活动会话时移除指针（陈旧指针由启动回退自愈）。
+   * Persist the active-session pointer to localStorage; without an active session the pointer is removed (a stale pointer self-heals
+   * through the startup fallback).
    * @returns {void}
    */
   function saveActiveSession() {
@@ -285,10 +294,11 @@
   }
 
   /**
-   * 设置页「保存并开始」：校验 endpoint/model 后保存模型配置
-   *（同一 endpoint+model 更新并复用原记录，否则新增），置为活动模型并切换到主界面。
-   * endpoint 或 model 为空时静默返回。
-   * @param {object} cfg 表单原始值 { endpoint: string, model: string, apiKey: string, label: string, contextWindow: string, supportsImages: string（'true' 或 ''）, thinkingIntensity: string }
+   * Settings page "save and start": after validating endpoint/model, save the model config
+   * (an existing record with the same endpoint+model is updated and reused, otherwise a new one is added), make it the active
+   * model and switch to the main view.
+   * Returns silently when endpoint or model is empty.
+   * @param {object} cfg raw form values { endpoint: string, model: string, apiKey: string, label: string, contextWindow: string, supportsImages: string ('true' or ''), thinkingIntensity: string }
    * @returns {void}
    */
   App.saveConfig = function (cfg) {
@@ -301,7 +311,7 @@
     var supportsImages = parseSupportsImages(cfg.supportsImages);
     var thinkingIntensity = parseThinkingIntensity(cfg.thinkingIntensity);
 
-    /* 同一 endpoint + model 的配置：更新并复用；否则新增 */
+    /* config with the same endpoint + model: update and reuse; otherwise add a new one */
     var existing = null;
     for (var i = 0; i < state.models.length; i++) {
       if (state.models[i].endpoint === endpoint && state.models[i].model === model) {
@@ -313,9 +323,9 @@
     if (existing) {
       existing.label = label || existing.label;
       if (apiKey) existing.apiKey = apiKey;
-      existing.contextWindow = contextWindow; /* 表单恒有值（留空时为缺省值），直接更新 */
-      existing.supportsImages = supportsImages; /* 勾选态为权威，直接更新 */
-      existing.thinkingIntensity = thinkingIntensity; /* 留空 = 不设置思考强度 */
+      existing.contextWindow = contextWindow; /* the form always has a value (the default when left empty), so update directly */
+      existing.supportsImages = supportsImages; /* the checkbox state is authoritative, so update directly */
+      existing.thinkingIntensity = thinkingIntensity; /* empty = no thinking intensity set */
       target = existing;
     } else {
       target = {
@@ -341,13 +351,15 @@
     renderBranch(activeSession());
   };
 
-  /* ---------- 发送 / 停止 ---------- */
+  /* ---------- Send / stop ---------- */
 
   /**
-   * 发送当前输入：在分支末端创建 user 节点 + 占位 assistant 节点，单事务提交（含 checkpoint）后启动流式生成。
-   * 编辑态下发送 = 对目标消息「编辑分叉」（文本或图片未改则视为取消编辑）。
-   * 生成中 / 无可用模型 / 输入为空且无待发送图片时静默返回；
-   * 当前模型未启用图片输入而请求（含历史消息）含图片时弹警告并拒绝发送（待发送图片保留在附件条）。
+   * Send the current input: create a user node + placeholder assistant node at the end of the branch, commit them in a single
+   * transaction (with a checkpoint) and then start streaming generation.
+   * Sending while editing = "edit fork" of the target message (unchanged text and images count as cancelling the edit).
+   * Returns silently while generating / without a usable model / when the input is empty and there are no pending images;
+   * when the current model does not support image input but the request (including history messages) contains images, a warning is
+   * shown and the send is refused (pending images stay in the attachment strip).
    * @returns {void}
    */
   App.send = function () {
@@ -359,15 +371,16 @@
     var imgs = SSC.UI.getPendingImages();
     if (!text && !imgs.length) return;
 
-    /* 图片能力拦截：待发送图片或历史消息含图片（请求体携带完整历史，历史有图即多模态请求），
-       而当前模型未启用图片输入 → 警告并拒绝发送（图片保留在附件条） */
+    /* Image capability guard: pending images or history messages containing images (the request carries the full history, so any
+       image in the history makes it a multimodal request) while the current model does not support image input → warn and refuse
+       the send (images stay in the attachment strip) */
     if (!model.supportsImages && requestContainsImages(imgs, activeSession() ? activeSession().leafId : null)) {
       SSC.UI.showWarning('warnNoImageSupport');
       return;
     }
-    imgs = SSC.UI.takePendingImages(); /* 取走待发送图片（粘贴顺序），附件条随之清空 */
+    imgs = SSC.UI.takePendingImages(); /* take the pending images (paste order); the attachment strip is cleared with them */
 
-    /* 编辑态：发送 = 对目标消息分叉出新版本（父节点下新增子节点），随后正常生成回复 */
+    /* edit mode: sending = fork a new version of the target message (a new child under its parent), then generate the reply normally */
     if (state.editingNode) {
       var T = state.activeCache.get(state.editingNode);
       var isEdit = T && T.role === 'user' ? T : null;
@@ -378,12 +391,12 @@
         App.fork(isEdit.id, text, imgs);
         return;
       }
-      if (isEdit) return; /* 文本与图片均未修改：视为取消编辑，不产生新版本 */
+      if (isEdit) return; /* neither text nor images changed: treat as cancelling the edit, no new version is created */
     }
 
     var session = activeSession() || createSessionRecord();
 
-    /* 父节点 = 当前分支末端（空会话时为 placeholder 根，恒存在） */
+    /* parent node = the current end of the branch (the placeholder root on an empty session, always present) */
     var parent = state.activeCache.get(session.leafId);
     if (!parent) {
       console.error('[ssc] leafId 指向缺失节点，无法发送：', session.leafId);
@@ -413,8 +426,9 @@
     state.activeCache.set(uNode.id, uNode);
     state.activeCache.set(aNode.id, aNode);
 
-    /* 阈值检查：含本条消息的预估请求输入超过上下文窗口的 COMPRESSION_THRESHOLD 时，
-       先在本条消息前插入压缩记录，把旧上下文压缩后再基于压缩结果生成回复 */
+    /* Threshold check: when the estimated request input including this message exceeds COMPRESSION_THRESHOLD of the context
+       window, insert a compression record before this message, compress the old context and then generate the reply from the
+       compressed result */
     var summary = null;
     var est = estimateRequest(uNode.id, null);
     if (est.est > model.contextWindow * COMPRESSION_THRESHOLD) {
@@ -423,7 +437,7 @@
 
     session.leafId = aNode.id;
     session.updatedAt = now;
-    /* 自动标题：取首条用户消息开头（纯图片消息用缺省图片标题占位） */
+    /* automatic title: take the beginning of the first user message (image-only messages use the default image title placeholder) */
     if (!session.title) {
       var t0 = text || (imgs.length ? SSC.I18n.t('imageOnlyTitle') : '');
       session.title = t0.length > 20 ? t0.slice(0, 20) + '…' : t0;
@@ -436,7 +450,7 @@
       persistOp(SSC.DB.commitSend(uNode, parent, session, rec));
     }
 
-    SSC.UI.setSessions(state.sessions, state.activeSessionId); /* 刷新侧边栏（标题/updatedAt） */
+    SSC.UI.setSessions(state.sessions, state.activeSessionId); /* refresh the sidebar (title/updatedAt) */
     var sumHandle = null;
     if (summary) {
       sumHandle = SSC.UI.addSummary(null, { id: summary.id, count: countCompressedMessages(summary.id) });
@@ -447,13 +461,14 @@
     setStreaming(true);
 
     if (summary) {
-      /* 压缩阶段：流式填充压缩记录；定稿后按（可能为空的）压缩结果继续回复流 */
+      /* compression phase: fill the compression record by streaming; once finalized, continue the reply stream with the (possibly empty) compressed result */
       beginStream(summary, compressionMessages(summary.parentId), sumHandle, rec, {
         onSettled: function (stopped, errText) {
           if (stopped) {
             SSC.UI.showWarning('warnCompressionInterrupted');
-            /* 占位 assistant 定稿为中断并落盘（重载后展示与现场一致）。
-               错误文案按当时语言解析后随节点持久化（属历史记录，语言切换后保持原样） */
+            /* Finalize the placeholder assistant as interrupted and persist it (so a reload shows the same state as the live view).
+              The error text is resolved in the language of that moment and persisted with the node (it is historical record and stays
+              as-is after a language switch) */
             var errStop = SSC.I18n.t('errCompressionInterrupted');
             aNode.interrupted = 1;
             aNode.error = errStop;
@@ -468,11 +483,11 @@
     } else {
       beginStream(aNode, buildRequestBody(uNode.id), handle, rec);
     }
-    refreshContextInfo(); /* 进行中请求通常尚未回报用量 → 一般按估算显示 */
+    refreshContextInfo(); /* the in-flight request has usually not reported usage yet → generally shown as an estimate */
   };
 
   /**
-   * 停止生成：中止当前流（已接收内容保留，finalizeStream 按 stopped 收尾）。
+   * Stop generation: abort the current stream (content received so far is kept; finalizeStream wraps up as stopped).
    * @returns {void}
    */
   App.stop = function () {
@@ -481,11 +496,11 @@
     state.abort.abort();
   };
 
-  /* ---------- 会话管理 ---------- */
+  /* ---------- Session management ---------- */
 
   /**
-   * 新建会话并切换：创建会话记录（含 placeholder 根），清空消息区与输入框。
-   * 生成中不执行；编辑态未发送修改时先弹确认。
+   * Create and switch to a new session: create the session record (with a placeholder root) and clear the message area and input box.
+   * Not executed while generating; when edit mode has unsent changes, a confirmation is shown first.
    * @returns {void}
    */
   App.newSession = function () {
@@ -494,17 +509,18 @@
     createSessionRecord();
     SSC.UI.setSessions(state.sessions, state.activeSessionId);
     SSC.UI.clearMessages();
-    SSC.UI.clearLock(); /* 新会话未加密：隐藏可能残留的锁屏面板 */
+    SSC.UI.clearLock(); /* a new session is not encrypted: hide any leftover lock screen panel */
     SSC.UI.clearInput();
-    refreshContextInfo(); /* 空会话无助手回复 → 隐藏上下文使用指示 */
+    refreshContextInfo(); /* an empty session has no assistant reply → hide the context usage indicator */
     SSC.UI.focusInput();
   };
 
   /**
-   * 切换到指定会话：更新活动指针（含 localStorage）并重新渲染。
-   * 目标会话加密而未解锁时，loadActiveSession 显示锁屏（需输密码后才能真正载入）。
-   * 生成中、目标即当前会话、或编辑态确认放弃时不执行。
-   * @param {string} id 目标会话 id
+   * Switch to the given session: update the active pointer (including localStorage) and re-render.
+   * When the target session is encrypted and locked, loadActiveSession shows the lock screen (it can only really be loaded after the
+   * password is entered).
+   * Not executed while generating, when the target is already the current session, or when edit-mode changes are explicitly discarded.
+   * @param {string} id target session id
    * @returns {void}
    */
   App.switchSession = function (id) {
@@ -517,10 +533,12 @@
   };
 
   /**
-   * 删除指定会话（含其全部消息与 checkpoint，单事务落盘）。
-   * 删除后若会话列表为空则自动新建并置为活动；若删的是活动会话则切到最近更新者。
-   * 生成中不执行；删除前弹确认（活动会话且有编辑态时额外提示修改丢失）。
-   * @param {string} id 目标会话 id
+   * Delete the given session (including all its messages and checkpoints, persisted in a single transaction).
+   * If the session list becomes empty afterwards, a new session is created and made active automatically; if the deleted session was
+   * the active one, the most recently updated session is activated.
+   * Not executed while generating; a confirmation is shown before deleting (with an extra note about losing changes when it is the
+   * active session in edit mode).
+   * @param {string} id target session id
    * @returns {void}
    */
   App.deleteSession = function (id) {
@@ -546,7 +564,7 @@
     state.sessions.splice(idx, 1);
     var recreated = false;
     if (state.sessions.length === 0) {
-      createSessionRecord(); /* 沿用现状：删空后自动新建并置为活动（指针在内部写 localStorage） */
+      createSessionRecord(); /* same as before: after deleting everything, create a new session and make it active (the pointer is written to localStorage inside) */
       recreated = true;
     } else if (wasActive) {
       var best = 0;
@@ -558,21 +576,21 @@
     }
     persistOp(SSC.DB.deleteSession(id));
     SSC.UI.setSessions(state.sessions, state.activeSessionId);
-    syncUnlockUI(); /* 被删会话若已解锁，其内存密钥已在 Store.deleteSession 中释放 */
+    syncUnlockUI(); /* if the deleted session was unlocked, its memory key was already released in Store.deleteSession */
     if (recreated) {
       SSC.UI.clearMessages();
-      SSC.UI.clearLock(); /* 新建会话未加密：隐藏可能残留的锁屏面板 */
+      SSC.UI.clearLock(); /* a new session is not encrypted: hide any leftover lock screen panel */
       SSC.UI.clearInput();
-      refreshContextInfo(); /* 空会话 → 隐藏上下文使用指示 */
+      refreshContextInfo(); /* empty session → hide the context usage indicator */
       SSC.UI.focusInput();
     } else if (wasActive) {
-      loadActiveSession(); /* 内部重渲染时刷新上下文使用指示 */
+      loadActiveSession(); /* the context usage indicator refreshes with the internal re-render */
     }
   };
 
   /**
-   * 创建会话 + placeholder 根（内存 + 落盘），置为活动会话；不操作 UI。
-   * @returns {object} 新建的会话记录（已写入 state.sessions / state.activeSessionId / state.activeCache）
+   * Create a session + placeholder root (memory and disk) and make it the active session; does not touch the UI.
+   * @returns {object} the new session record (already written into state.sessions / state.activeSessionId / state.activeCache)
    */
   function createSessionRecord() {
     var now = Date.now();
@@ -597,14 +615,15 @@
     return s;
   }
 
-  /* ---------- 会话加密（逐条加密；密钥内存驻留，见 store.js 头部说明） ---------- */
+  /* ---------- Session encryption (per-record encryption; keys live in memory, see the header note in store.js) ---------- */
 
   /**
-   * 会话显示名：加密且已解锁 → 解密后的标题（无标题时回落暗号）；加密而锁定 → 暗号
-   * （未设暗号时缺省「已加密会话」文案，锁定态不泄露标题）；未加密 → 标题（缺省「新会话」文案）。
-   * 侧边栏与删除确认共用。
-   * @param {object|null} s 会话记录
-   * @returns {string} 显示名（永不为空）
+   * Session display name: encrypted and unlocked → the decrypted title (falling back to the passcode when there is no title);
+   * encrypted and locked → the passcode (or the default "Encrypted session" text when no passcode is set, so the locked state never
+   * leaks the title); not encrypted → the title (or the default "New session" text).
+   * Shared by the sidebar and the delete confirmation.
+   * @param {object|null} s session record
+   * @returns {string} display name (never empty)
    */
   function sessionDisplayName(s) {
     if (!s) return '';
@@ -616,8 +635,8 @@
   }
 
   /**
-   * 把当前已解锁会话 id 集合同步给 UI（侧边栏锁图标三态依赖）；
-   * 加密 / 解锁 / 换钥 / 移除密码 / 重新锁定 / 删会话 / 启动后调用。
+   * Sync the set of currently unlocked session ids to the UI (the sidebar's three-state lock icon depends on it);
+   * called after encrypt / unlock / re-key / remove password / re-lock / delete session / startup.
    * @returns {void}
    */
   function syncUnlockUI() {
@@ -629,9 +648,10 @@
   }
 
   /**
-   * 用 Store 返回的更新后会话记录替换 state.sessions 中的同 id 记录（加密 / 换钥 / 移除密码后）。
-   * @param {object} updated 更新后的会话记录（含加密字段）
-   * @returns {void} id 不存在时忽略
+   * Replace the record with the same id in state.sessions with the updated session record returned by Store (after encrypt / re-key /
+   * remove password).
+   * @param {object} updated updated session record (including the encryption fields)
+   * @returns {void} ignored when the id does not exist
    */
   function replaceSessionRecord(updated) {
     for (var i = 0; i < state.sessions.length; i++) {
@@ -643,13 +663,16 @@
   }
 
   /**
-   * 重新锁定（恢复加密状态）指定会话：释放内存密钥即完成（解锁期间的写入均已封套落盘，
-   * 盘上数据不变），会话回到解密前的「加密而未解锁」态；若是活动会话则主区显示锁屏、
-   * 清空内存明文缓存（activeCache），内存会话记录的解密标题同步置空（与启动后记录规则一致）。
-   * 侧边栏锁图标与菜单「恢复加密」共用。
-   * 生成中不执行（避免释放密钥后流式 checkpoint 以明文落盘）；活动会话处于编辑态时先确认丢弃修改。
-   * @param {string} id 目标会话 id
-   * @returns {void} 会话不存在 / 非已解锁的加密会话 / 生成中 / 导入中时不执行
+   * Re-lock (restore the encrypted state) the given session: releasing the memory key is all it takes (every write while unlocked was
+   * already sealed to disk, so the on-disk data is unchanged) and the session returns to the "encrypted but locked" state from before
+   * unlocking; if it is the active session, the main area shows the lock screen, the in-memory plaintext cache (activeCache) is
+   * cleared, and the decrypted title of the in-memory session record is emptied as well (consistent with the record rules after
+   * startup).
+   * Shared by the sidebar lock icon and the menu item "restore encryption".
+   * Not executed while generating (so that streaming checkpoints never reach disk as plaintext after the key is released); when the
+   * active session is in edit mode, discarding the changes is confirmed first.
+   * @param {string} id target session id
+   * @returns {void} not executed when the session is missing / not an unlocked encrypted session / generating / importing
    */
   function relock(id) {
     if (state.dbBroken || importBusy) return;
@@ -660,20 +683,21 @@
     if (!s || !s.encrypted || !SSC.DB.isUnlocked(id)) return;
     if (state.streaming) return;
     if (id === state.activeSessionId && !confirmDiscardEditing()) return;
-    SSC.DB.lockSession(id); /* 仅释放内存密钥，盘上数据不变 */
-    s.title = ''; /* 内存记录不留解密标题：与启动后加密锁定会话的 title 置空规则一致 */
-    syncUnlockUI(); /* 先刷新已解锁集合，setSessions 渲染时锁图标即为新状态 */
+    SSC.DB.lockSession(id); /* only release the memory key; the on-disk data is unchanged */
+    s.title = ''; /* the in-memory record keeps no decrypted title: consistent with the title-clearing rule for locked encrypted sessions after startup */
+    syncUnlockUI(); /* refresh the unlocked set first so setSessions renders the new lock icon state */
     SSC.UI.setSessions(state.sessions, state.activeSessionId);
-    if (id === state.activeSessionId) loadActiveSession(); /* 显示锁屏；activeCache 重置为空（内存明文释放） */
+    if (id === state.activeSessionId) loadActiveSession(); /* show the lock screen; activeCache is reset to empty (in-memory plaintext released) */
   }
 
   /**
-   * 侧边栏锁图标入口，按会话加密状态分支：
-   * - 未加密：必要时先切换活动会话（编辑态先确认），再弹「设密码」弹窗；
-   * - 加密而未解锁：切换活动会话（主区出现锁屏，在锁屏输密码）；已是活动会话则锁屏已在显示；
-   * - 加密且已解锁：重新锁定（释放内存密钥，恢复解密前的加密状态）。
-   * 生成中不执行（加密 / 换钥 / 重新锁定与流式写入互斥）。
-   * @param {string} id 目标会话 id
+   * Sidebar lock icon entry point, branching on the session encryption state:
+   * - not encrypted: switch the active session first if necessary (confirming in edit mode), then open the "set password" modal;
+   * - encrypted and locked: switch the active session (the lock screen appears in the main area; enter the password there); if it
+   *   already is the active session, the lock screen is already showing;
+   * - encrypted and unlocked: re-lock (release the memory key, restoring the encrypted state from before unlocking).
+   * Not executed while generating (encrypt / re-key / re-lock are mutually exclusive with streaming writes).
+   * @param {string} id target session id
    * @returns {void}
    */
   App.sessionLock = function (id) {
@@ -685,13 +709,13 @@
     if (!s) return;
 
     if (s.encrypted && !SSC.DB.isUnlocked(id)) {
-      if (id !== state.activeSessionId) App.switchSession(id); /* 切过去后 loadActiveSession 显示锁屏 */
+      if (id !== state.activeSessionId) App.switchSession(id); /* after switching, loadActiveSession shows the lock screen */
       return;
     }
     if (state.streaming) return;
 
     if (s.encrypted) {
-      relock(id); /* 已解锁：点击即重新锁定（恢复加密状态） */
+      relock(id); /* already unlocked: a click re-locks it (restores the encrypted state) */
       return;
     }
     if (!SSC.Crypto.supported()) {
@@ -699,7 +723,7 @@
       return;
     }
     if (id !== state.activeSessionId) {
-      /* 先切到目标会话再加密（编辑态未发送修改先确认丢弃） */
+      /* switch to the target session first, then encrypt (in edit mode, confirm discarding unsent changes first) */
       if (!confirmDiscardEditing()) return;
       state.activeSessionId = id;
       saveActiveSession();
@@ -710,9 +734,9 @@
   };
 
   /**
-   * 菜单「恢复加密」项入口：重新锁定（恢复加密状态）指定已解锁会话，
-   * 行为与点击侧边栏锁图标一致。
-   * @param {string} id 目标会话 id
+   * Menu item "restore encryption": re-lock (restore the encrypted state) the given unlocked session; behaves exactly like clicking the
+   * sidebar lock icon.
+   * @param {string} id target session id
    * @returns {void}
    */
   App.relockSession = function (id) {
@@ -720,9 +744,10 @@
   };
 
   /**
-   * 打开指定会话的「管理加密」弹窗（更换密码 / 暗号 / 移除密码）：菜单项入口，仅对已解锁的加密会话生效。
-   * @param {string} id 目标会话 id
-   * @returns {void} 会话不存在 / 非已解锁的加密会话 / 生成中 / 导入中时不执行
+   * Open the "manage encryption" modal (change password / passcode / remove password) for the given session: menu item entry, effective
+   * only for unlocked encrypted sessions.
+   * @param {string} id target session id
+   * @returns {void} not executed when the session is missing / not an unlocked encrypted session / generating / importing
    */
   App.sessionManage = function (id) {
     if (state.dbBroken || importBusy) return;
@@ -735,10 +760,11 @@
   };
 
   /**
-   * 锁屏面板提交密码解锁：密码正确则加载该会话（含对账其残留 checkpoint）并隐藏锁屏；
-   * 错误时面板内联提示，不改变任何数据。密码保留原样（不 trim）。
-   * @param {string} password 用户输入的密码（非空）
-   * @returns {void} 活动会话不存在 / 未加密时静默返回
+   * Lock screen password submission: when the password is correct, load the session (including reconciling its leftover checkpoints) and
+   * hide the lock screen; on failure show an inline hint in the panel without changing any data. The password is kept verbatim (not
+   * trimmed).
+   * @param {string} password password entered by the user (non-empty)
+   * @returns {void} returns silently when the active session is missing / not encrypted
    */
   App.unlockSubmit = function (password) {
     var s = activeSession();
@@ -747,12 +773,12 @@
       .then(function (ok) {
         if (ok) {
           SSC.UI.setLockError(null);
-          /* 解锁成功后刷新会话记录（title 已开封；旧版本明文标题也已自动迁移），再渲染与载入 */
+          /* after a successful unlock, refresh the session record (the title is now opened; legacy plaintext titles are migrated automatically), then render and load */
           return SSC.DB.getSession(s.id).then(function (fresh) {
             if (fresh) replaceSessionRecord(fresh);
-            syncUnlockUI(); /* 先刷新已解锁集合，setSessions 渲染时锁图标即为新状态 */
+            syncUnlockUI(); /* refresh the unlocked set first so setSessions renders the new lock icon state */
             SSC.UI.setSessions(state.sessions, state.activeSessionId);
-            /* 解锁后先对账（该会话残留的流式 checkpoint 现在可解封物化），再载入会话 */
+            /* after unlocking, reconcile first (the session's leftover streaming checkpoints can now be unsealed and materialized), then load the session */
             return reconcilePending().then(function () { return loadActiveSession(); });
           });
         }
@@ -765,12 +791,13 @@
   };
 
   /**
-   * 加密弹窗提交：mode 'encrypt' 为未加密会话设密码（派生密钥 + 逐条加密，会话随即解锁）；
-   * mode 'manage' 为已解锁会话换密码（重新加密）并更新暗号。
-   * 密码太短 / 两次不一致 → 弹窗内联报错停留；成功后刷新侧边栏状态并关闭弹窗。
-   * @param {string} mode 'encrypt' | 'manage'（UI 当前弹窗模式）
-   * @param {object} data { password: string, confirm: string, code: string }（均已 trim，密码除外见下）
-   * @returns {void} 无活动会话 / dbBroken 时静默返回
+   * Encryption modal submission: mode 'encrypt' sets a password for a plaintext session (derive key + encrypt record by record; the session
+   * is unlocked right away); mode 'manage' changes the password of an unlocked session (re-encrypt) and updates the passcode.
+   * Password too short / the two entries do not match → inline error in the modal and stay; on success refresh the sidebar state and close
+   * the modal.
+   * @param {string} mode 'encrypt' | 'manage' (the modal mode currently shown in the UI)
+   * @param {object} data { password: string, confirm: string, code: string } (all trimmed, except the password — see below)
+   * @returns {void} returns silently without an active session or when dbBroken
    */
   App.lockModalSubmit = function (mode, data) {
     var s = activeSession();
@@ -784,15 +811,15 @@
       SSC.UI.setLockModalError('pwMismatch');
       return;
     }
-    if (mode === 'manage' && !s.encrypted) return; /* 防御：管理模式只针对已加密会话 */
+    if (mode === 'manage' && !s.encrypted) return; /* defensive: manage mode only applies to encrypted sessions */
     var op = mode === 'encrypt' ? SSC.DB.encryptSession(s.id, pw, data.code)
       : SSC.DB.rekeySession(s.id, pw, data.code);
     op.then(function (updated) {
       replaceSessionRecord(updated);
       SSC.UI.closeLockModal();
-      syncUnlockUI(); /* 先刷新已解锁集合，setSessions 渲染时锁图标即为新状态 */
+      syncUnlockUI(); /* refresh the unlocked set first so setSessions renders the new lock icon state */
       SSC.UI.setSessions(state.sessions, state.activeSessionId);
-      /* 内存 activeCache 不变（仍为明文节点）：后续所有写入路径自动封套落盘，解锁态立即生效 */
+      /* the in-memory activeCache is unchanged (still plaintext nodes): every subsequent write path seals to disk automatically, so the unlocked state takes effect immediately */
     }).catch(function (e) {
       console.warn('[ssc] 加密操作失败：', e);
       SSC.UI.setLockModalError('warnLockFailed');
@@ -800,9 +827,10 @@
   };
 
   /**
-   * 移除活动会话的密码（弹确认后解密回明文）：成功则刷新侧边栏并关闭弹窗；失败弹警告。
-   * 仅对已解锁的加密会话生效（未解锁无内存密钥，不能解密）。
-   * @returns {void} 无活动加密会话 / 用户取消确认时不执行
+   * Remove the active session's password (decrypt back to plaintext after confirmation): on success refresh the sidebar and close the
+   * modal; on failure show a warning.
+   * Only effective for unlocked encrypted sessions (without the key nothing can be decrypted).
+   * @returns {void} not executed when there is no active encrypted session / the user cancels the confirmation
    */
   App.removeLock = function () {
     var s = activeSession();
@@ -812,7 +840,7 @@
       .then(function (updated) {
         replaceSessionRecord(updated);
         SSC.UI.closeLockModal();
-        syncUnlockUI(); /* 先刷新已解锁集合，setSessions 渲染时锁图标即为新状态 */
+        syncUnlockUI(); /* refresh the unlocked set first so setSessions renders the new lock icon state */
         SSC.UI.setSessions(state.sessions, state.activeSessionId);
       })
       .catch(function (e) {
@@ -822,23 +850,23 @@
   };
 
   /**
-   * 关闭会话加密弹窗（取消 / × / 点遮罩；数据未改动）。
+   * Close the session encryption modal (cancel / × / backdrop click; no data was changed).
    * @returns {void}
    */
   App.closeLockModal = function () {
     SSC.UI.closeLockModal();
   };
 
-  /* ---------- 会话导入 / 导出（SSC.Transfer 负责文件打包与 ID 解耦；本层负责编排与落盘） ---------- */
+  /* ---------- Session import / export (SSC.Transfer handles file packaging and ID decoupling; this layer handles orchestration and persistence) ---------- */
 
-  var importBusy = false;  /* 导入进行中（阻止重入与并发的会话结构操作） */
-  var importCtx = null;    /* 导入上下文：{ queue: Array<object>, idx: number, imported: Array<string>, waiter: {resolve, reject}|null } */
+  var importBusy = false;  /* import in progress (blocks re-entry and concurrent session-structure operations) */
+  var importCtx = null;    /* import context: { queue: Array<object>, idx: number, imported: Array<string>, waiter: {resolve, reject}|null } */
 
   /**
-   * 导出指定会话：原始读取（锁定态直接读密文，不解密）→ 打包 → 触发下载。
-   * 失败（会话不存在 / 形态不一致等）弹警告；导出全程不改任何数据。
-   * @param {string} id 目标会话 id
-   * @param {string} name 文件名用的显示名（标题 / 暗号，UI 层已回退缺省文案）
+   * Export the given session: raw read (read the ciphertext directly while locked, no decryption) → package → trigger download.
+   * Failures (missing session / inconsistent shape etc.) show a warning; exporting never modifies any data.
+   * @param {string} id target session id
+   * @param {string} name display name used for the file name (title / passcode; the UI layer already falls back to the default text)
    * @returns {void}
    */
   App.exportSession = function (id, name) {
@@ -855,12 +883,14 @@
   };
 
   /**
-   * 导入选中的导出文件：解析/校验 → 按文件顺序逐会话写入；明文会话直接落盘；
-   * 加密会话逐个弹密码弹窗，解密校验通过后按新本地 ID 落盘（明文）
-   * 再经既有 encryptSession 路径以新盐重新加密（导入后即解锁态）。
-   * 密码错误停留弹窗可重试；取消 / 写失败 / 解析失败均停止导入（已成功导入的会话保留）。
-   * 成功后活动指针切到第一个导入的会话并重渲染。
-   * @param {File} file 用户选择的导出文件
+   * Import the chosen export file: parse/validate → write session by session in file order; plaintext sessions are written directly;
+   * encrypted sessions get a password prompt one by one, and once decryption and validation succeed they are written (as plaintext)
+   * under new local IDs and then re-encrypted with a new salt through the existing encryptSession path (so they are unlocked after
+   * import).
+   * A wrong password keeps the modal open for retries; cancel / write failure / parse failure all stop the import (sessions imported
+   * successfully so far are kept).
+   * On success the active pointer switches to the first imported session and the view is re-rendered.
+   * @param {File} file export file chosen by the user
    * @returns {void}
    */
   App.importFile = function (file) {
@@ -879,9 +909,9 @@
   };
 
   /**
-   * 逐个导入：取当前 bundle，明文直接写，加密先等密码弹窗（importCtx.waiter 由
-   * importPasswordSubmit / importCancel 决出）；完成或到队列末尾后收尾。
-   * @returns {void} importCtx 为空（已中止）时直接返回
+   * Import one bundle at a time: take the current bundle, write plaintext bundles directly, and for encrypted ones wait for the password
+   * modal (importCtx.waiter is settled by importPasswordSubmit / importCancel); wrap up when finished or at the end of the queue.
+   * @returns {void} returns immediately when importCtx is empty (already aborted)
    */
   function importNext() {
     if (!importCtx) return;
@@ -890,24 +920,24 @@
     if (b.encrypted) {
       SSC.UI.openImportModal();
       new Promise(function (resolve, reject) {
-        /* 等待弹窗提交/取消；密码错误时 waiter 保持，用户可重试 */
+        /* wait for the modal to submit or cancel; on a wrong password the waiter is kept so the user can retry */
         importCtx.waiter = { resolve: resolve, reject: reject };
       }).then(function (r) {
-        if (!importCtx) return; /* 弹窗期间导入已中止：忽略迟到的决出值 */
+        if (!importCtx) return; /* the import was aborted while the modal was open: ignore the late settlement */
         if (r.aborted) { finishImport(); return; }
         importWrite(b, r.password, r.dec);
-      }).catch(function () { /* 中止路径：不会 reject 到此处，防御性吞掉 */ });
+      }).catch(function () { /* abort path: it never rejects into here, swallow defensively */ });
     } else {
       importWrite(b, null, null);
     }
   }
 
   /**
-   * 写入单个 bundle（明文或已解密的加密）：新本地 ID + 树指针重映射 → 单事务落盘
-   * （加密会话随后再经 encryptSession 重新加密）；成功后推进队列，失败停止导入并警告。
-   * @param {object} b parseFile 校验后的 bundle
-   * @param {string|null} password 加密 bundle 的密码（明文为 null）
-   * @param {object|null} dec 解密结果 { title, nodes }（明文 bundle 为 null）
+   * Write a single bundle (plaintext or already decrypted): new local IDs + tree pointer remapping → persist in a single transaction
+   * (encrypted sessions are then re-encrypted via encryptSession); on success advance the queue, on failure stop the import and warn.
+   * @param {object} b bundle validated by parseFile
+   * @param {string|null} password password of an encrypted bundle (null for plaintext)
+   * @param {object|null} dec decryption result { title, nodes } (null for a plaintext bundle)
    * @returns {void}
    */
   function importWrite(b, password, dec) {
@@ -919,7 +949,7 @@
     }).catch(function (e) {
       console.warn('[ssc] 导入失败：', e);
       var imported = importCtx ? importCtx.imported.slice() : [];
-      importCtx = null; /* 停止导入；已写入会话保留 */
+      importCtx = null; /* stop the import; sessions already written are kept */
       importBusy = false;
       SSC.UI.closeImportModal();
       SSC.UI.showWarning('importFailed');
@@ -928,8 +958,8 @@
   }
 
   /**
-   * 导入收尾（全部成功或中止后调用）：有成功导入的会话时切活动指针到第一个导入的会话、
-   * 刷新侧边栏与解锁状态并重渲染；随后复位 importBusy/importCtx 并关闭弹窗。
+   * Wrap up the import (called after full success or an abort): when sessions were imported successfully, switch the active pointer to the
+   * first imported session, refresh the sidebar and the unlocked state and re-render; then reset importBusy/importCtx and close the modal.
    * @returns {void}
    */
   function finishImport() {
@@ -941,35 +971,35 @@
   }
 
   /**
-   * 把活动指针切到指定会话并重渲染（导入成功收尾用）。
-   * @param {string} id 目标会话 id（必在 state.sessions 中）
+   * Switch the active pointer to the given session and re-render (used when wrapping up a successful import).
+   * @param {string} id target session id (must be in state.sessions)
    * @returns {void}
    */
   function activateFirstImported(id) {
     state.activeSessionId = id;
     saveActiveSession();
-    syncUnlockUI(); /* 先刷新已解锁集合（导入的加密会话已解锁），setSessions 渲染时即为新状态 */
+    syncUnlockUI(); /* refresh the unlocked set first (imported encrypted sessions are already unlocked) so setSessions renders the new state */
     SSC.UI.setSessions(state.sessions, state.activeSessionId);
     loadActiveSession();
   }
 
   /**
-   * 把单个 bundle 按新本地 ID 落盘（含 root 占位；modelId 一律置空——本地模型引用不跨实例），
-   * 并把会话记录推进内存 state.sessions。
-   * 加密包：解密结果 dec.nodes 与 b.messages 按下标一一对应，记录内嵌的导出源内部 ID 经
-   * 「内部 ID → 文件临时 ID → 新本地 ID」两跳重映射树指针（一致性已在 decryptBundle 校验）；
-   * 明文包：记录 ID 即文件临时 ID，一跳直达。
-   * @param {object} b parseFile 校验后的 bundle
-   * @param {string|null} password 加密 bundle 的密码（明文为 null）
-   * @param {object|null} dec 解密结果 { title, nodes }（加密 bundle 非 null；明文 bundle 为 null）
-   * @returns {Promise<object>} 推进内存的会话记录（加密会话为 encryptSession 返回的已开封记录）
-   * @throws 写盘失败 / 加密失败时 reject
+   * Persist a single bundle under new local IDs (including the root placeholder; modelId is always emptied — local model references do not
+   * cross instances), and advance the in-memory session list state.sessions.
+   * Encrypted bundle: decryption result dec.nodes corresponds index-by-index to b.messages, and the internal IDs of the export source embedded
+   * in the records are remapped through two hops "internal ID → file temporary ID → new local ID" for the tree pointers (consistency was
+   * already validated in decryptBundle); plaintext bundle: the record ID is the file temporary ID, so one hop suffices.
+   * @param {object} b bundle validated by parseFile
+   * @param {string|null} password password of an encrypted bundle (null for plaintext)
+   * @param {object|null} dec decryption result { title, nodes } (non-null for encrypted bundles; null for plaintext bundles)
+   * @returns {Promise<object>} the session record advanced in memory (for encrypted sessions, the opened record returned by encryptSession)
+   * @throws rejects on a disk write failure / encryption failure
    */
   function writeBundle(b, password, dec) {
     var sid = SSC.DB.newId('s');
     var idMap = {};
-    b.messages.forEach(function (m) { idMap[m.id] = SSC.DB.newId('n'); }); /* 新本地消息 id（临时 ID → 本地 ID） */
-    /* 记录内出现过的 ID → 文件临时 ID（加密包：解密记录内部 ID → 对应条目临时 ID；明文包：恒等） */
+    b.messages.forEach(function (m) { idMap[m.id] = SSC.DB.newId('n'); }); /* new local message ids (temporary ID → local ID) */
+    /* IDs that appear inside records → file temporary IDs (encrypted bundle: internal ID of the decrypted record → temporary ID of the corresponding entry; plaintext bundle: identity) */
     var ptrMap = {};
     if (dec) {
       dec.nodes.forEach(function (n, i) { ptrMap[n.id] = b.messages[i].id; });
@@ -1011,7 +1041,7 @@
     };
     return SSC.DB.importSession(session, nodes).then(function () {
       if (b.encrypted) {
-        /* 明文写入完成后以新盐重新加密（复用既有加密路径；成功后会话即解锁态） */
+        /* after the plaintext write, re-encrypt with a new salt (reusing the existing encryption path; the session is unlocked on success) */
         return SSC.DB.encryptSession(sid, password, b.encrypted.code).then(function (updated) {
           state.sessions.push(updated);
           return updated;
@@ -1023,8 +1053,8 @@
   }
 
   /**
-   * 归一化为非负有限数字（token 计数 / 计时可空字段）。与 transfer.js 同规则。
-   * @param {*} v 任意值
+   * Normalize to a non-negative finite number (nullable token count / timing fields). Same rules as transfer.js.
+   * @param {*} v any value
    * @returns {number|null}
    */
   function numOrNull(v) {
@@ -1032,26 +1062,26 @@
   }
 
   /**
-   * 导入弹窗提交：用密码解密校验当前目标 bundle（哨兵 + 逐条）。
-   * 成功：resolve 等待者并关弹窗（随后 importWrite 落盘）；
-   * 密码错误：弹窗内联报错停留（waiter 保持，可重试）；
-   * 其它失败（数据损坏 / 加密材料非法等）：停止导入并警告。
-   * @param {string} password 用户输入的密码（原样，不 trim——与解锁路径同约定）
-   * @returns {void} 无待决弹窗 / 无目标 bundle 时静默返回
+   * Import modal submission: decrypt and validate the current target bundle with the password (sentinel + record by record).
+   * Success: resolve the waiter and close the modal (importWrite then persists);
+   * wrong password: inline error in the modal and stay (the waiter is kept so it can be retried);
+   * any other failure (corrupted data / invalid encryption material etc.): stop the import and warn.
+   * @param {string} password password entered by the user (verbatim, not trimmed — same convention as the unlock path)
+   * @returns {void} returns silently when there is no pending modal / no target bundle
    */
   App.importPasswordSubmit = function (password) {
     if (!importBusy || !importCtx || !importCtx.waiter) return;
     var b = importCtx.queue[importCtx.idx];
     if (!b || !b.encrypted) return;
     var waiter = importCtx.waiter;
-    importCtx.waiter = null; /* 防重入：重试由下次 submit 重新驱动 */
+    importCtx.waiter = null; /* re-entry guard: a retry is driven by the next submit */
     SSC.Transfer.decryptBundle(b, password).then(function (dec) {
-      importCtx.waiter = null; /* 成功路径：等待者已决出 */
+      importCtx.waiter = null; /* success path: the waiter has been settled */
       SSC.UI.closeImportModal();
       waiter.resolve({ password: password, dec: dec });
     }).catch(function (e) {
       if (e && e.code === 'badPassword') {
-        importCtx.waiter = { resolve: waiter.resolve, reject: waiter.reject }; /* 保持等待，可重试 */
+        importCtx.waiter = { resolve: waiter.resolve, reject: waiter.reject }; /* keep waiting, so it can be retried */
         SSC.UI.setImportModalError('lockWrongPassword');
         return;
       }
@@ -1064,29 +1094,33 @@
   };
 
   /**
-   * 导入弹窗取消（取消按钮 / 「×」 / 点遮罩）：停止导入（已导入会话保留）。
-   * @returns {void} 无待决弹窗时静默返回
+   * Import modal cancel (cancel button / "×" / backdrop click): stop the import (sessions already imported are kept).
+   * @returns {void} returns silently when there is no pending modal
    */
   App.importCancel = function () {
     if (!importBusy || !importCtx || !importCtx.waiter) return;
     var waiter = importCtx.waiter;
     importCtx.waiter = null;
-    waiter.resolve({ aborted: true }); /* importNext 的 then 识别 aborted 后走 finishImport */
+    waiter.resolve({ aborted: true }); /* the then handler of importNext sees aborted and goes to finishImport */
   };
 
-  /* ---------- 分叉与分支切换（数据层入口，为分叉 UI 准备） ---------- */
+  /* ---------- Fork and branch switching (data-layer entry points, preparing the fork UI) ---------- */
 
   /**
-   * 对目标节点分叉：在其父节点下创建新版本节点并从此处重新生成。
-   * - 目标为 user 节点：editedText/editedImages 非空为“编辑分叉”，否则原样分叉；随后自动挂新 assistant 并开流。
-   * - 目标为 assistant 节点：原样重新生成（新兄弟节点）。
-   * 旧分支完整保留，可通过 switchBranch 切回。压缩记录（summary）不可作为分叉目标。
-   * 新分支的预估请求输入超出上下文压缩阈值时，先在新节点前插入压缩记录压缩旧上下文再开流（同 send）。
-   * 生成中 / 无会话 / 无模型 / 目标不存在或为 root/summary / 父节点缺失时静默返回；
-   * 请求（含历史）含图片而当前模型未启用图片输入时弹警告并拒绝分叉（同 send 的拦截规则）。
-   * @param {string} nodeId 分叉目标（不可为 root 或 summary）
-   * @param {string|null} editedText 编辑后的文本（仅 user 节点有效；null = 继承原内容）
-   * @param {Array<string>|null} editedImages 编辑后的图片列表（仅 user 节点有效；null = 继承原图片）
+   * Fork the target node: create a new version node under its parent and generate again from there.
+   * - Target is a user node: non-empty editedText/editedImages means an "edit fork", otherwise fork as-is; then automatically attach a new
+   *   assistant and start streaming.
+   * - Target is an assistant node: regenerate as-is (a new sibling node).
+   * The old branch is fully preserved and can be restored via switchBranch. Compression records (summary) cannot be fork targets.
+   * If the estimated request input of the new branch exceeds the context-compression threshold, a compression record is inserted before
+   * the new node to compress the old context before streaming (same as send).
+   * Returns silently while generating / without a session / without a model / when the target is missing or is root/summary / when the
+   * parent node is missing;
+   * when the request (including history) contains images while the current model does not support image input, a warning is shown and the
+   * fork is refused (same guard rules as send).
+   * @param {string} nodeId fork target (must not be root or summary)
+   * @param {string|null} editedText edited text (user nodes only; null = inherit the original content)
+   * @param {Array<string>|null} editedImages edited image list (user nodes only; null = inherit the original images)
    * @returns {void}
    */
   App.fork = function (nodeId, editedText, editedImages) {
@@ -1099,8 +1133,9 @@
     var P = T.parentId ? state.activeCache.get(T.parentId) : null;
     if (!P) return;
 
-    /* 图片能力拦截（同 send）：新分支请求 = 目标父节点为止的历史 + 目标自身图片
-       （editedImages 非空取新图，否则继承原图）；含图片而未启用图片输入 → 拒绝 */
+    /* Image capability guard (same as send): new-branch request = history up to the target's parent + the target's own images
+       (non-empty editedImages takes the new images, otherwise the original ones are inherited); images present while image input is
+       disabled → refuse */
     var pendImgs = editedImages != null ? editedImages : (T.role === 'user' ? (T.images || []) : []);
     if (!model.supportsImages && requestContainsImages(pendImgs, T.parentId)) {
       SSC.UI.showWarning('warnNoImageSupport');
@@ -1142,7 +1177,7 @@
     state.activeCache.set(N.id, N);
     if (A) state.activeCache.set(A.id, A);
 
-    /* 阈值检查：同 send——新分支预估请求输入超阈时，在新节点前插入压缩记录 */
+    /* threshold check: same as send — when the estimated request input of the new branch exceeds the threshold, insert a compression record before the new node */
     var summary = null;
     var est = estimateRequest(streamTarget.id, null);
     if (est.est > model.contextWindow * COMPRESSION_THRESHOLD) {
@@ -1165,13 +1200,14 @@
     var sumHandle = summary ? rendered.byId[summary.id] : null;
 
     if (summary) {
-      /* 压缩阶段：流式填充压缩记录；定稿后按（可能为空的）压缩结果继续回复流 */
+      /* compression phase: fill the compression record by streaming; once finalized, continue the reply stream with the (possibly empty) compressed result */
       beginStream(summary, compressionMessages(summary.parentId), sumHandle, rec, {
         onSettled: function (stopped, errText) {
           if (stopped) {
             SSC.UI.showWarning('warnCompressionInterrupted');
-            /* 占位气泡定稿为中断并落盘（重载后展示与现场一致）。
-               错误文案按当时语言解析后随节点持久化（属历史记录，语言切换后保持原样） */
+            /* Finalize the placeholder bubble as interrupted and persist it (so a reload shows the same state as the live view).
+              The error text is resolved in the language of that moment and persisted with the node (it is historical record and stays
+              as-is after a language switch) */
             var errStop = SSC.I18n.t('errCompressionInterrupted');
             streamTarget.interrupted = 1;
             streamTarget.error = errStop;
@@ -1190,10 +1226,10 @@
   };
 
   /**
-   * 切到以 nodeId 为末端的历史分支（任意节点可作分支头，含旧分支末端）：
-   * 更新 leafId（含落盘）并重新渲染分支路径。
-   * 生成中、目标为 root、或已是当前分支末端时不执行。
-   * @param {string} nodeId 分支头节点 id
+   * Switch to the history branch ending at nodeId (any node can head a branch, including the end of an old branch):
+   * update leafId (and persist it) and re-render the branch path.
+   * Not executed while generating, when the target is root, or when it is already the end of the current branch.
+   * @param {string} nodeId branch head node id
    * @returns {void}
    */
   App.switchBranch = function (nodeId) {
@@ -1207,13 +1243,15 @@
     renderBranch(session);
   };
 
-  /* ---------- 编辑历史消息（纯内存状态，不持久化） ---------- */
+  /* ---------- Editing historical messages (in-memory state only, never persisted) ---------- */
 
   /**
-   * 进入编辑某条用户消息的状态：高亮气泡 + 输入框预填原文 + 附件条预填原图片。
-   * 仅 user 节点可编辑；已在编辑另一条且输入框有改动时先弹确认。
-   * 生成中、无会话、目标不存在或重复编辑同一条时不执行。
-   * @param {string} nodeId 要编辑的 user 消息节点 id
+   * Enter the edit state for a user message: highlight the bubble + pre-fill the input box with the original text + pre-fill the attachment
+   * strip with the original images.
+   * Only user nodes can be edited; when another message is already being edited and the input box has changes, a confirmation is shown
+   * first.
+   * Not executed while generating, without a session, when the target is missing, or when re-editing the same message.
+   * @param {string} nodeId id of the user message node to edit
    * @returns {void}
    */
   App.startEdit = function (nodeId) {
@@ -1223,7 +1261,7 @@
     var n = state.activeCache.get(nodeId);
     if (!n || n.role !== 'user' || state.editingNode === nodeId) return;
 
-    /* 已在编辑另一条且输入框已有改动：先确认丢弃 */
+    /* another message is already being edited and the input box has changes: confirm discarding first */
     if (state.editingNode) {
       var old = state.activeCache.get(state.editingNode);
       if (old && (SSC.UI.getInputText() !== old.content ||
@@ -1235,14 +1273,15 @@
     state.editingNode = nodeId;
     SSC.UI.setEditing(nodeId);
     SSC.UI.setInputText(n.content);
-    SSC.UI.setPendingImages(n.images || []); /* 预填原消息图片（可在附件条删除/追加） */
+    SSC.UI.setPendingImages(n.images || []); /* pre-fill the original message images (can be deleted/added in the attachment strip) */
     SSC.UI.focusInput();
   };
 
   /**
-   * 取消编辑某条历史消息：退出编辑态并清空输入框（含待发送图片）。
-   * 若输入内容相对原文已修改（文本或图片任一）则先弹确认，确认后丢弃修改并退出；内容未改动时直接退出。
-   * 非编辑态时直接返回。
+   * Cancel editing a historical message: leave edit mode and clear the input box (including pending images).
+   * If the input content differs from the original (either text or images), a confirmation is shown first; after confirming, the changes
+   * are discarded and edit mode is left; when nothing changed it leaves directly.
+   * Returns immediately when not in edit mode.
    * @returns {void}
    */
   App.cancelEdit = function () {
@@ -1256,8 +1295,8 @@
   };
 
   /**
-   * 切换到某个版本（分叉节点）：跳到该版本子树中最新的末端分支（委托 switchBranch）。
-   * @param {string} nodeId 分叉版本节点 id（不可为 root）
+   * Switch to a version (fork node): jump to the newest branch end in that version's subtree (delegates to switchBranch).
+   * @param {string} nodeId fork version node id (must not be root)
    * @returns {void}
    */
   App.switchVersion = function (nodeId) {
@@ -1272,9 +1311,9 @@
   };
 
   /**
-   * 子树中最新的末端节点 id（无子节点的节点中 createdAt 最大者；DFS 遍历 activeCache）。
-   * @param {string} rootId 子树根节点 id
-   * @returns {string|null} 末端节点 id；子树为空/不存在时返回 null
+   * Id of the newest branch end in a subtree (among nodes without children, the one with the largest createdAt; DFS over activeCache).
+   * @param {string} rootId root node id of the subtree
+   * @returns {string|null} branch end node id; null when the subtree is empty or missing
    */
   function latestLeafInSubtree(rootId) {
     var bestId = null;
@@ -1294,7 +1333,8 @@
   }
 
   /**
-   * 清除编辑态：去掉高亮、清空输入框（像没点过编辑按钮一样）。非编辑态时直接返回。
+   * Clear edit mode: remove the highlight and clear the input box (as if the edit button had never been clicked). Returns immediately when
+   * not in edit mode.
    * @returns {void}
    */
   function clearEditing() {
@@ -1305,10 +1345,10 @@
   }
 
   /**
-   * 判断两个图片列表是否不同（长度不同或任一 data URL 不一致；null 按空列表处理）。
-   * @param {Array<string>|null} a 原图片列表
-   * @param {Array<string>|null} b 新图片列表
-   * @returns {boolean} true = 不同
+   * Whether two image lists differ (different lengths or any data URL differs; null is treated as an empty list).
+   * @param {Array<string>|null} a original image list
+   * @param {Array<string>|null} b new image list
+   * @returns {boolean} true = they differ
    */
   function imagesDiffer(a, b) {
     a = a || []; b = b || [];
@@ -1320,9 +1360,9 @@
   }
 
   /**
-   * 编辑态下执行会丢失修改的操作（新建/切换会话等）前的确认：
-   * 非编辑态直接放行；编辑态弹确认，确认后清除编辑态。
-   * @returns {boolean} 是否继续（true = 放行）
+   * Confirmation before an operation that would discard changes in edit mode (new session / switch session etc.):
+   * not in edit mode → allowed directly; in edit mode → confirmation, after which edit mode is cleared.
+   * @returns {boolean} whether to continue (true = proceed)
    */
   function confirmDiscardEditing() {
     if (!state.editingNode) return true;
@@ -1331,11 +1371,12 @@
     return true;
   }
 
-  /* ---------- 模型管理 ---------- */
+  /* ---------- Model management ---------- */
 
   /**
-   * 切换当前活动模型（不检查生成中）：更新指针（含 localStorage）并刷新头部下拉框。
-   * @param {string} id 目标模型 id；不存在时静默返回
+   * Switch the current active model (without checking generation): update the pointer (including localStorage) and refresh the header
+   * dropdown.
+   * @param {string} id target model id; returns silently when it does not exist
    * @returns {void}
    */
   App.switchModel = function (id) {
@@ -1347,12 +1388,12 @@
     state.activeModelId = id;
     saveActiveModelId();
     SSC.UI.setModelOptions(state.models, state.activeModelId);
-    refreshContextInfo(); /* 上下文窗口大小随模型变化 */
-    syncModelImageSupportUI(); /* 图片输入能力随模型变化 */
+    refreshContextInfo(); /* the context window size follows the model */
+    syncModelImageSupportUI(); /* the image input capability follows the model */
   };
 
   /**
-   * 打开模型管理弹窗（生成中不打开）。
+   * Open the model management modal (not opened while generating).
    * @returns {void}
    */
   App.openModelManager = function () {
@@ -1361,7 +1402,7 @@
   };
 
   /**
-   * 模型管理弹窗内显示「添加模型」表单。
+   * Show the "add model" form inside the model management modal.
    * @returns {void}
    */
   App.showAddModelForm = function () {
@@ -1369,8 +1410,8 @@
   };
 
   /**
-   * 模型管理弹窗内显示指定模型的编辑表单；id 不存在时静默返回。
-   * @param {string} id 模型 id
+   * Show the edit form of the given model inside the model management modal; returns silently when the id does not exist.
+   * @param {string} id model id
    * @returns {void}
    */
   App.showEditModelForm = function (id) {
@@ -1383,8 +1424,8 @@
   };
 
   /**
-   * 新增模型配置（模型管理弹窗表单提交）：落盘、置为活动模型并刷新弹窗列表。
-   * @param {object} data 表单值 { label: string, endpoint: string, model: string, apiKey: string, contextWindow: string, supportsImages: string（'true' 或 ''）, thinkingIntensity: string }（已 trim；label 可为空串）
+   * Add a model config (model management modal form submit): persist it, make it the active model and refresh the modal list.
+   * @param {object} data form values { label: string, endpoint: string, model: string, apiKey: string, contextWindow: string, supportsImages: string ('true' or ''), thinkingIntensity: string } (already trimmed; label may be an empty string)
    * @returns {void}
    */
   App.addModel = function (data) {
@@ -1405,14 +1446,15 @@
     saveActiveModelId();
     SSC.UI.setModelOptions(state.models, state.activeModelId);
     SSC.UI.openModelManager(state.models, state.activeModelId);
-    refreshContextInfo(); /* 活动模型/上下文窗口大小已变化 */
+    refreshContextInfo(); /* the active model / context window size has changed */
     syncModelImageSupportUI();
   };
 
   /**
-   * 编辑模型配置（模型管理弹窗表单提交）：更新内存与持久化并刷新弹窗列表；id 不存在时静默返回。
-   * @param {string} id 模型 id
-   * @param {object} data 表单值 { label: string, endpoint: string, model: string, apiKey: string, contextWindow: string, supportsImages: string（'true' 或 ''）, thinkingIntensity: string }（已 trim）
+   * Edit a model config (model management modal form submit): update memory and persistence and refresh the modal list; returns silently
+   * when the id does not exist.
+   * @param {string} id model id
+   * @param {object} data form values { label: string, endpoint: string, model: string, apiKey: string, contextWindow: string, supportsImages: string ('true' or ''), thinkingIntensity: string } (already trimmed)
    * @returns {void}
    */
   App.editModel = function (id, data) {
@@ -1432,14 +1474,14 @@
     saveActiveModelId();
     SSC.UI.setModelOptions(state.models, state.activeModelId);
     SSC.UI.openModelManager(state.models, state.activeModelId);
-    refreshContextInfo(); /* 上下文窗口大小可能已修改 */
+    refreshContextInfo(); /* the context window size may have changed */
     syncModelImageSupportUI();
   };
 
   /**
-   * 删除模型配置（弹确认）：删除后若无剩余模型则关闭弹窗回设置页；
-   * 删的是活动模型时活动指针回退到第一个模型。
-   * @param {string} id 模型 id；不存在时静默返回
+   * Delete a model config (with confirmation): when no models remain afterwards, close the modal and return to the settings page;
+   * when the deleted model was the active one, the active pointer falls back to the first model.
+   * @param {string} id model id; returns silently when it does not exist
    * @returns {void}
    */
   App.deleteModel = function (id) {
@@ -1465,12 +1507,12 @@
       SSC.UI.setModelOptions(state.models, state.activeModelId);
       SSC.UI.openModelManager(state.models, state.activeModelId);
     }
-    refreshContextInfo(); /* 活动模型可能已回退，上下文窗口大小随之变化 */
-    syncModelImageSupportUI(); /* 活动模型可能已回退，图片输入能力随之变化 */
+    refreshContextInfo(); /* the active model may have fallen back, so the context window size changed with it */
+    syncModelImageSupportUI(); /* the active model may have fallen back, so the image input capability changed with it */
   };
 
   /**
-   * 关闭模型管理弹窗。
+   * Close the model management modal.
    * @returns {void}
    */
   App.closeModelManager = function () {
@@ -1478,20 +1520,20 @@
   };
 
   /**
-   * 模型管理弹窗内从表单返回模型列表。
+   * Return from the form to the model list inside the model management modal.
    * @returns {void}
    */
   App.backToModelList = function () {
     SSC.UI.openModelManager(state.models, state.activeModelId);
   };
 
-  /* ---------- 主题（亮色 / 暗色） ---------- */
+  /* ---------- Theme (light / dark) ---------- */
 
   var THEME_KEY = 'ssc.theme';
 
   /**
-   * 读取已保存的显式主题偏好（localStorage）。
-   * @returns {string|null} 'light' 或 'dark'；未保存或读取失败返回 null（表示跟随系统）
+   * Read the saved explicit theme preference (localStorage).
+   * @returns {string|null} 'light' or 'dark'; null when not saved or reading fails (meaning follow the system)
    */
   function savedTheme() {
     try {
@@ -1503,8 +1545,8 @@
   }
 
   /**
-   * 应用主题到 <html>：'dark' 时设置 data-theme="dark"，否则移除（按亮色渲染）。
-   * @param {string} theme 'dark' 或其他（按亮色处理）
+   * Apply the theme to <html>: set data-theme="dark" for 'dark', remove it otherwise (rendered as light).
+   * @param {string} theme 'dark' or anything else (handled as light)
    * @returns {void}
    */
   function applyTheme(theme) {
@@ -1513,8 +1555,9 @@
   }
 
   /**
-   * 当前生效主题 = 已保存显式偏好；未保存时为系统/浏览器偏好（无 matchMedia 时默认亮色）。
-   * @returns {string} 'light' 或 'dark'
+   * The currently effective theme = the saved explicit preference; when not saved, the system/browser preference (light by default
+   * without matchMedia).
+   * @returns {string} 'light' or 'dark'
    */
   function effectiveTheme() {
     var t = savedTheme();
@@ -1523,7 +1566,8 @@
   }
 
   /**
-   * 注册系统主题变化监听：未显式保存偏好时跟随系统切换（初始应用由 index.html 内联脚本完成）。
+   * Register the system theme change listener: without an explicitly saved preference, follow system changes (the initial application is
+   * done by the inline script in index.html).
    * @returns {void}
    */
   App.initTheme = function () {
@@ -1533,11 +1577,11 @@
       if (!savedTheme()) applyTheme(e.matches ? 'dark' : 'light');
     };
     if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
-    else if (typeof mq.addListener === 'function') mq.addListener(onChange); /* 旧浏览器 */
+    else if (typeof mq.addListener === 'function') mq.addListener(onChange); /* legacy browsers */
   };
 
   /**
-   * 切换主题（切到当前生效主题的相反）并持久化显式偏好。
+   * Toggle the theme (switch to the opposite of the currently effective theme) and persist the explicit preference.
    * @returns {void}
    */
   App.toggleTheme = function () {
@@ -1545,14 +1589,14 @@
     applyTheme(next);
     try {
       window.localStorage.setItem(THEME_KEY, next);
-    } catch (e) { /* 隐私模式等：localStorage 不可用，仅本次生效 */ }
+    } catch (e) { /* private mode etc.: localStorage unavailable, applies to this session only */ }
   };
 
-  /* ---------- 界面语言（中文 / English） ---------- */
+  /* ---------- UI language (Chinese / English) ---------- */
 
   /**
-   * 切换界面语言（中文 ↔ 英文，由 I18n 持久化到 localStorage）并原地重渲染界面文案。
-   * 不重建 DOM，因此进行中的流式生成、编辑态与滚动位置均不受影响。
+   * Switch the UI language (Chinese ↔ English; I18n persists it in localStorage) and re-render the UI texts in place.
+   * The DOM is not rebuilt, so in-flight streaming generation, edit mode and scroll position are all unaffected.
    * @returns {void}
    */
   App.toggleLanguage = function () {
@@ -1560,20 +1604,20 @@
     SSC.UI.applyLanguage();
   };
 
-  /* ---------- 内部 ---------- */
+  /* ---------- Internals ---------- */
 
   /**
-   * 当前分支路径：leafId 沿 parentId 回溯（不含 placeholder 根）；遇到悬空指针即停止（防御）。
-   * @param {string} leafId 分支末端节点 id
-   * @returns {Array<object>} 消息节点数组，顺序 [旧 → 新]
+   * Current branch path: leafId traced back along parentId (excluding the placeholder root); stops at a dangling pointer (defensive).
+   * @param {string} leafId branch end node id
+   * @returns {Array<object>} array of message nodes, ordered [old → new]
    */
   function branchPath(leafId) {
     var path = [];
     var cur = leafId;
     while (cur && state.activeCache) {
       var n = state.activeCache.get(cur);
-      if (!n) break;                    /* 防御：悬空指针 */
-      if (n.parentId === null) break;   /* placeholder 根，不包含 */
+      if (!n) break;                    /* defensive: dangling pointer */
+      if (n.parentId === null) break;   /* placeholder root, not included */
       path.unshift(n);
       cur = n.parentId;
     }
@@ -1581,35 +1625,39 @@
   }
 
   /**
-   * 判断节点是否为「可作为上下文截断点」的完整压缩记录：role 为 summary、内容非空、且既未中断也未出错。
-   * 中断/失败的压缩会保留已收到的半截摘要（见 finalizeStream），而半截摘要不足以代表被它压缩掉的历史，
-   * 若仍当作截断点就会静默丢掉全部更早的上下文，故一律跳过，回退到上一条完整摘要（或完整历史）。
-   * @param {object|null|undefined} n 消息节点
-   * @returns {boolean} true 表示该压缩记录完整、可作为截断点
+   * Whether a node is a complete compression record that can serve as a context cut point: role is summary, content is non-empty, and it is
+   * neither interrupted nor failed.
+   * An interrupted/failed compression keeps the half-written summary received so far (see finalizeStream), and a half summary cannot
+   * represent the history it was compressing; treating it as a cut point would silently drop all earlier context, so such records are
+   * always skipped and the code falls back to the previous complete summary (or the full history).
+   * @param {object|null|undefined} n message node
+   * @returns {boolean} true means the compression record is complete and can serve as a cut point
    */
   function isUsableSummary(n) {
     return !!n && n.role === 'summary' && !!n.content && !n.interrupted && !n.error;
   }
 
   /**
-   * 把摘要正文包装成注入请求的 system 消息内容（前后加当前语言的包装语，
-   * 声明摘要为「资料而非指令」，见 i18n.js 中 summaryPrefix 键上方的设计说明）。
-   * @param {string} text 摘要正文（非空）
-   * @returns {string} 包装后的完整内容
+   * Wrap the summary body into the content of the system message injected into requests (with the current language's wrapper text on both
+   * sides, declaring the summary to be "material, not instructions"; see the design notes above the summaryPrefix key in i18n.js).
+   * @param {string} text summary body (non-empty)
+   * @returns {string} the complete wrapped content
    */
   function wrapSummary(text) {
     return SSC.I18n.t('summaryPrefix') + text + SSC.I18n.t('summarySuffix');
   }
 
   /**
-   * 构造请求体（有效历史）：按分支上最后一个完整的压缩记录（见 isUsableSummary）截断——
-   * 存在时，请求只包含【其压缩摘要（包装为 system 消息）】+ 其后的消息
-   *（user 全收、assistant 仅收非空 content）；无完整压缩记录时包含整条分支历史（同一纳入规则）。
-   * 带图片的 user 消息按 OpenAI 多模态格式输出：content 为 parts 数组，
-   * 先是 text 部分（文本非空时）、其后按粘贴顺序逐个 image_url 部分（base64 data URL）。
-   * 不完整的压缩记录（内容为空 / 中断 / 出错）视同不存在，截断点取更早的完整记录，保证回退请求不丢旧摘要。
-   * @param {string} headId 历史末端节点 id（请求包含 branchPath(headId)）
-   * @returns {Array<{role: string, content: string|Array<object>}>} OpenAI 格式消息数组（[旧 → 新]）
+   * Build the request body (effective history): cut at the last complete compression record on the branch (see isUsableSummary) —
+   * when one exists, the request contains only [its summary (wrapped as a system message)] + the messages after it
+   * (all user messages, assistant messages only with non-empty content); without a complete compression record the whole branch history
+   * is included (same inclusion rules).
+   * User messages with images are emitted in the OpenAI multimodal format: content is a parts array,
+   * first the text part (when the text is non-empty), then one image_url part per image in paste order (base64 data URL).
+   * Incomplete compression records (empty content / interrupted / failed) are treated as absent and the cut point moves to an earlier
+   * complete record, so a fallback request never loses the old summary.
+   * @param {string} headId history end node id (the request includes branchPath(headId))
+   * @returns {Array<{role: string, content: string|Array<object>}>} OpenAI-format message array ([old → new])
    */
   function buildRequestBody(headId) {
     var path = branchPath(headId);
@@ -1627,7 +1675,7 @@
       var m = path[i];
       if (m.role === 'user' || (m.role === 'assistant' && m.content)) {
         if (m.role === 'user' && m.images && m.images.length) {
-          /* 多模态 user 消息：text 部分（如有）+ 按粘贴顺序的 image_url 部分 */
+          /* multimodal user message: the text part (if any) + the image_url parts in paste order */
           var parts = [];
           if (m.content) parts.push({ type: 'text', text: m.content });
           m.images.forEach(function (url) {
@@ -1643,27 +1691,30 @@
   }
 
   /**
-   * 估算以 headId 为历史末端（含压缩摘要截断）将发送的请求的输入 token 数，可附加一条额外 user 消息。
-   * 锚点优化：有效历史（最后一个完整压缩记录之后）内存在「当前活动模型」回报过 inputTokens 的 assistant 时，
-   * 取最近一个作基准（其请求历史是目标请求的前缀），只估算锚点之后新增的消息（含 extra）；
-   * 无可用锚点则对整个请求体从头估算（基础 3 + 每条 4 + 内容估算）。
-   * @param {string} headId 历史末端节点 id（请求包含 branchPath(headId) 的有效历史）
-   * @param {string|null} extra 请求末尾追加的 user 消息文本；null = 不追加
-   * @returns {{ est: number, basis: string }} est = 预估输入 token；basis = 'anchor'（锚点基准+增量）| 'full'（全文估算）
+   * Estimate the input token count of the request that will be sent with headId as the history end (including the compression-summary
+   * cut), optionally with one extra user message appended.
+   * Anchor optimization: when the effective history (after the last complete compression record) contains an assistant message that
+   * reported inputTokens for the "current active model", the most recent one is taken as the baseline (its request history is a prefix of
+   * the target request) and only the messages added after the anchor (including extra) are estimated;
+   * without a usable anchor the whole request body is estimated from scratch (base 3 + 4 per message + content estimates).
+   * @param {string} headId history end node id (the request includes the effective history of branchPath(headId))
+   * @param {string|null} extra user message text appended at the end of the request; null = nothing appended
+   * @returns {{ est: number, basis: string }} est = estimated input tokens; basis = 'anchor' (anchor baseline + delta) | 'full' (full-text estimate)
    */
   function estimateRequest(headId, extra) {
     var path = branchPath(headId);
     var sIdx = -1;
-    /* 截断点 = 最后一个完整的压缩记录（与 buildRequestBody 一致） */
+    /* cut point = the last complete compression record (consistent with buildRequestBody) */
     for (var i = 0; i < path.length; i++) {
       if (isUsableSummary(path[i])) sIdx = i;
     }
     var anchorIdx = -1;
-    /* 锚点还须出自当前活动模型：inputTokens 由各家分词器给出，跨模型混用会算错，
-       也不能拿去与当前模型的上下文窗口比较（无活动模型时不设锚点，退回全文估算） */
+    /* the anchor must also come from the current active model: inputTokens is produced by each provider's tokenizer, mixing models
+       computes wrong numbers and cannot be compared against the current model's context window either (without an active model no
+       anchor is set and the estimate falls back to the full text) */
     var am = activeModel();
     var anchorModelId = am ? am.id : null;
-    /* 锚点必须位于最后一个压缩记录之后（否则其基准历史与有效历史不一致，不可用） */
+    /* the anchor must lie after the last compression record (otherwise its baseline history differs from the effective history and it is unusable) */
     for (i = path.length - 1; i > sIdx; i--) {
       if (path[i].role === 'assistant' && path[i].inputTokens != null &&
           path[i].modelId === anchorModelId) { anchorIdx = i; break; }
@@ -1673,7 +1724,7 @@
     if (anchorIdx !== -1) {
       est = path[anchorIdx].inputTokens;
       basis = 'anchor';
-      /* 锚点自身请求不含其正文：从锚点自身起累加增量，纳入规则与 buildRequestBody 一致 */
+      /* the anchor's own request does not include its body: accumulate the delta starting at the anchor itself, with the same inclusion rules as buildRequestBody */
       for (i = anchorIdx; i < path.length; i++) {
         var m = path[i];
         if (m.role === 'user' || (m.role === 'assistant' && m.content)) {
@@ -1690,10 +1741,11 @@
   }
 
   /**
-   * 在 parent 与其最后一个子节点（待回复的新消息）之间插入一条上下文压缩记录节点：
-   * 新节点成为 parent 的末位子节点，原末子改挂其下；两者均写入 activeCache（未落盘，由调用方提交）。
-   * @param {object} parent 分支末端节点（压缩范围截止于此；其最后一个子节点须为待回复的新消息）
-   * @returns {object|null} 创建的 summary 节点；parent 无子节点或无活动模型时返回 null
+   * Insert a context-compression record node between parent and its last child (the new message awaiting a reply):
+   * the new node becomes parent's last child and the former last child is reparented under it; both are written into activeCache
+   * (not persisted; the caller commits).
+   * @param {object} parent branch end node (the compression range ends here; its last child must be the new message awaiting a reply)
+   * @returns {object|null} the created summary node; null when parent has no children or there is no active model
    */
   function insertSummaryNode(parent) {
     var model = activeModel();
@@ -1715,25 +1767,27 @@
   }
 
   /**
-   * 构造上下文压缩请求体：headId 为止的有效历史（含旧压缩记录包装）+ 末尾追加一条压缩指令 user 消息。
-   * @param {string} headId 待压缩历史的末端节点 id
-   * @returns {Array<{role: string, content: string|Array<object>}>} 压缩请求的消息数组（历史中多模态消息的 content 为 parts 数组）
+   * Build the context-compression request body: the effective history up to headId (including the old compression record wrapper) plus
+   * a compression-instruction user message appended at the end.
+   * @param {string} headId end node id of the history to compress
+   * @returns {Array<{role: string, content: string|Array<object>}>} message array of the compression request (multimodal messages in the
+   *   history have a parts array as content)
    */
   function compressionMessages(headId) {
     return buildRequestBody(headId).concat([{ role: 'user', content: SSC.I18n.t('compressionPrompt') }]);
   }
 
   /**
-   * 统计某压缩记录之前请求实际包含的消息条数（即该记录压缩掉的消息数，
-   * 不含旧压缩记录本身或其摘要包装）。
-   * @param {string} headId 分支路径末端节点 id（通常传压缩记录自身 id，即统计至其父节点为止）
-   * @returns {number} 纳入的 user / 非空 assistant 消息条数
+   * Count how many messages the request actually included before a given compression record (i.e. how many messages that record compressed
+   * away, excluding the old compression record itself and its summary wrapper).
+   * @param {string} headId branch path end node id (usually the compression record's own id, i.e. counting up to its parent)
+   * @returns {number} number of included user / non-empty assistant messages
    */
   function countCompressedMessages(headId) {
     var path = branchPath(headId);
-    path.pop(); /* 排除末端节点自身（统计其父节点为止的历史） */
+    path.pop(); /* exclude the end node itself (count the history up to its parent) */
     var cnt = 0;
-    /* 逐节点累计；遇到完整的旧压缩记录则重新计数（其摘要已覆盖更早消息，与 buildRequestBody 截断规则一致） */
+    /* accumulate node by node; a complete old compression record restarts the count (its summary already covers earlier messages, consistent with the buildRequestBody cut rules) */
     path.forEach(function (n) {
       if (isUsableSummary(n)) { cnt = 0; return; }
       if (n.role === 'user' || (n.role === 'assistant' && n.content)) cnt += 1;
@@ -1742,30 +1796,33 @@
   }
 
   /**
-   * 粗略估算单条文本的 token 数：CJK 字符（汉字、假名、谚文、中文标点、部首与全角形式）按每字 1 token，
-   * 其余字符按约 4 字符 1 token（常见 BPE tokenizer 的经验值；混排文本误差有限，仅用于粗略估算）。
-   * 仅覆盖 BMP：增补平面汉字（CJK 扩展 B 及以后，以代理对表示）落入「其余字符」，会略微低估。
-   * @param {string} text 消息内容（null/undefined 按空串处理）
-   * @returns {number} 估算 token 数（空串为 0）
+   * Roughly estimate the token count of a single text: CJK characters (Han, kana, hangul, Chinese punctuation, radicals and full-width
+   * forms) count 1 token each, other characters about 1 token per 4 characters (an empirical value for common BPE tokenizers; the error on
+   * mixed text is limited and it is only a rough estimate).
+   * BMP only: supplementary-plane Han characters (CJK extension B and later, represented as surrogate pairs) fall into "other characters"
+   * and are slightly underestimated.
+   * @param {string} text message content (null/undefined is treated as an empty string)
+   * @returns {number} estimated token count (0 for an empty string)
    */
   function estimateTextTokens(text) {
     var s = String(text == null ? '' : text);
     if (!s.length) return 0;
     var m = s.match(/[\u2E80-\u2EFF\u2F00-\u2FDF\u3000-\u303F\u3040-\u30FF\u3130-\u318F\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uA960-\uA97F\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/g);
-    var cjk = m ? m.length : 0; /* CJK 类字符：每字 1 token */
-    return cjk + Math.ceil((s.length - cjk) / 4); /* 其余字符：约 4 字 1 token */
+    var cjk = m ? m.length : 0; /* CJK-like characters: 1 token each */
+    return cjk + Math.ceil((s.length - cjk) / 4); /* other characters: about 1 token per 4 characters */
   }
 
   /**
-   * 粗略估算 OpenAI Chat Completions 请求体的输入 token 数：
-   * 基础 3（固定提示包装）+ 每条消息 4（role 与分隔符开销）+ 各消息内容估算（含图片）。
-   * @param {Array<{role: string, content: string|Array<object>}>} messages 请求消息数组（buildRequestBody 的产物：
-   *   system 摘要消息的 content 已含摘要包装语，按原样计入；多模态消息的 content 为 parts 数组）
-   * @returns {number} 估算的输入 token 数
+   * Roughly estimate the input token count of an OpenAI Chat Completions request body:
+   * base 3 (fixed prompt wrapper) + 4 per message (role and separator overhead) + content estimates per message (including images).
+   * @param {Array<{role: string, content: string|Array<object>}>} messages request message array (output of buildRequestBody:
+   *   the content of a system summary message already contains the summary wrapper text and is counted as-is; multimodal messages have
+   *   a parts array as content)
+   * @returns {number} estimated input token count
    */
   function estimateRequestTokens(messages) {
     var total = 3;
-    /* 逐条累加每条消息的开销与内容估算（多模态 content 数组交给 estimateContentTokens） */
+    /* accumulate each message's overhead and content estimate one by one (multimodal content arrays are handed to estimateContentTokens) */
     messages.forEach(function (m) {
       total += 4 + estimateContentTokens(m.content);
     });
@@ -1773,10 +1830,10 @@
   }
 
   /**
-   * 估算单条消息内容的 token 数：字符串按文本估算（estimateTextTokens）；
-   * 多模态 content parts 数组时累加各 text 部分 + 每张 image_url 按 EST_IMAGE_TOKENS 计。
-   * @param {string|Array<object>|*} content 消息内容（OpenAI 格式：字符串或 content parts 数组）
-   * @returns {number} 估算 token 数（空内容/非法输入为 0）
+   * Estimate the token count of a single message content: strings are estimated as text (estimateTextTokens);
+   * for a multimodal content parts array, all text parts are summed and each image_url counts as EST_IMAGE_TOKENS.
+   * @param {string|Array<object>|*} content message content (OpenAI format: a string or a content parts array)
+   * @returns {number} estimated token count (0 for empty content / invalid input)
    */
   function estimateContentTokens(content) {
     if (typeof content === 'string') return estimateTextTokens(content);
@@ -1784,7 +1841,7 @@
     var n = 0;
     content.forEach(function (p) {
       if (!p) return;
-      /* 图片部分按固定粗略值计；文本部分按文本估算 */
+      /* image parts use a fixed rough value; text parts are estimated as text */
       if (p.type === 'image_url') n += EST_IMAGE_TOKENS;
       else if (p.type === 'text' && typeof p.text === 'string') n += estimateTextTokens(p.text);
     });
@@ -1792,26 +1849,27 @@
   }
 
   /**
-   * 计算当前会话的上下文窗口使用量（基于当前分支最后一条助手回复）。
-   * 「已用」口径 = 最后一轮的输入 token + 输出 token：输出是下一轮请求输入的一部分，
-   * 故一轮结束后上下文占用应为两者之和（尚未计入下一轮将要发送的 user 消息）。
-   * 取值优先级：
-   * 1. 最后一个完整压缩记录出现在最后一条助手回复之后，即该压缩记录之后还没有助手回复
-   *    （把分支头切到摘要节点、或切到摘要后面那条用户消息时才会出现，见 App.switchBranch）
-   *    → 下一次请求将基于截断后的上下文，按之估算（estimated=true）；
-   * 2. 最后一条回复由当前活动模型生成且有 API 回报的 inputTokens → 输入取回报值，
-   *    输出优先取 outputTokens 回报值（精确，estimated=false）；outputTokens 缺失时按回复文本
-   *    估算输出部分（estimated=true，basis='mixed'）；
-   * 3. 否则以最后一条回复为历史末端估算下一次请求的输入（已含该轮输出）：按有效历史
-   *    （最后一个完整压缩记录之后）内最近一条「当前模型」有用量回报的回复作锚点估算增量
-   *    （见 estimateRequest）；无可用锚点则对整个请求体从头估算。
-   * @returns {object|null} { percent: number 使用百分比（可超 100）, used: number 已用 token
-   *   （最后一轮输入 + 输出）,
-   *   window: number 上下文窗口大小, estimated: boolean 是否估算值,
-   *   basis: 'anchor'|'full'|'mixed' 估算依据（仅 estimated=true 时有意义：anchor=锚点+增量，full=全文估算，
-   *   mixed=输入为 API 回报 + 输出按文本估算）,
-   *   hasSummary: boolean 当前分支是否包含可作为截断点的完整压缩记录 }；
-   *   无活动模型或当前分支没有助手回复时返回 null
+   * Compute the context window usage of the current session (based on the last assistant reply of the current branch).
+   * "Used" = the input tokens + output tokens of the last round: the output is part of the next request's input,
+   * so after a round the context occupancy should be their sum (the user message to be sent next is not counted yet).
+   * Value priority:
+   * 1. The last complete compression record appears after the last assistant reply, i.e. there is no assistant reply after that
+   *    compression record (this only happens when the branch head is switched to the summary node or to the user message right
+   *    after the summary, see App.switchBranch)
+   *    → the next request is based on the truncated context, so it is estimated accordingly (estimated=true);
+   * 2. The last reply was generated by the current active model and the API reported inputTokens → input takes the reported value,
+   *    and output preferably takes the reported outputTokens (exact, estimated=false); when outputTokens is missing, the output part
+   *    is estimated from the reply text (estimated=true, basis='mixed');
+   * 3. Otherwise estimate the next request's input with the last reply as the history end (already including that round's output): use the
+   *    most recent reply with usage reported by the "current model" within the effective history (after the last complete compression
+   *    record) as the anchor for the delta (see estimateRequest); without a usable anchor, estimate the whole request body from scratch.
+   * @returns {object|null} { percent: number usage percentage (may exceed 100), used: number used tokens
+   *   (last round input + output),
+   *   window: number context window size, estimated: boolean whether the value is an estimate,
+   *   basis: 'anchor'|'full'|'mixed' estimation basis (only meaningful when estimated=true: anchor=anchor+delta, full=full-text estimate,
+   *   mixed=input reported by the API + output estimated from text),
+   *   hasSummary: boolean whether the current branch contains a complete compression record usable as a cut point };
+   *   returns null without an active model or when the current branch has no assistant reply
    */
   function contextUsageInfo() {
     var model = activeModel();
@@ -1829,26 +1887,27 @@
     var win = model.contextWindow;
     var hasSummary = sIdx !== -1;
     if (sIdx > lastIdx) {
-      /* 压缩记录之后还没有助手回复：下一次请求按截断后的上下文估算 */
+      /* no assistant reply after the compression record yet: the next request is estimated from the truncated context */
       var r = estimateRequest(session.leafId, null);
       return { percent: r.est / win * 100, used: r.est, window: win, estimated: true, basis: r.basis, hasSummary: true };
     }
-    /* 回报值须出自当前活动模型：跨模型的分词器计数不可与当前模型的窗口相比，否则退回估算 */
+    /* the reported value must come from the current active model: tokenizer counts from another model cannot be compared with the current model's window, so fall back to an estimate */
     if (last.inputTokens != null && last.modelId === model.id) {
-      /* 输出未回报时按回复文本估算（输入精确 + 输出估算 → estimated=true, basis='mixed'） */
+      /* when output was not reported, estimate it from the reply text (exact input + estimated output → estimated=true, basis='mixed') */
       var used = last.inputTokens +
         (last.outputTokens != null ? last.outputTokens : estimateTextTokens(last.content));
       return { percent: used / win * 100, used: used, window: win,
         estimated: last.outputTokens == null,
         basis: last.outputTokens == null ? 'mixed' : undefined, hasSummary: hasSummary };
     }
-    /* 以最后回复为历史末端估算下一次请求的输入（含该轮输出，见 estimateRequest） */
+    /* estimate the next request's input with the last reply as the history end (including that round's output, see estimateRequest) */
     var r2 = estimateRequest(last.id, null);
     return { percent: r2.est / win * 100, used: r2.est, window: win, estimated: true, basis: r2.basis, hasSummary: hasSummary };
   }
 
   /**
-   * 刷新输入区下方的上下文窗口使用指示（按当前会话 + 当前模型计算，结果为 null 时隐藏指示）。
+   * Refresh the context window usage indicator below the input area (computed from the current session + current model; the indicator is
+   * hidden when the result is null).
    * @returns {void}
    */
   function refreshContextInfo() {
@@ -1856,16 +1915,16 @@
   }
 
   /**
-   * 计算某节点的分叉版本切换条选项：父节点有多个子节点（发生过分叉）时，
-   * 返回版本列表（按创建时间升序，当前节点标记 active）；否则返回 null。
-   * @param {object} n 消息节点
-   * @returns {Array<{id: string, createdAt: number, active: boolean}>|null} 版本列表或 null
+   * Compute the fork version switcher options of a node: when the parent has more than one child (a fork happened),
+   * return the version list (sorted by creation time ascending, the current node marked active); otherwise return null.
+   * @param {object} n message node
+   * @returns {Array<{id: string, createdAt: number, active: boolean}>|null} version list or null
    */
   function versionsFor(n) {
     if (!n.parentId) return null;
     var p = state.activeCache.get(n.parentId);
     if (!p || p.children.length <= 1) return null;
-    /* 父节点的全部子节点即各版本，按创建时间升序 */
+    /* all children of the parent are the versions, sorted by creation time ascending */
     return p.children
       .map(function (cid) {
         var c = state.activeCache.get(cid);
@@ -1875,32 +1934,33 @@
   }
 
   /**
-   * 把当前分支渲染到界面（启动 / 切会话 / 切分支 / 分叉后）；返回逐节点 UI 句柄。
-   * 分叉节点（父有多个子）附带版本切换条；编辑态高亮随重渲染恢复。
-   * @param {object|null} session 会话记录（取 leafId 定分支）；null 时仅清空消息区
-   * @param {string|null} pendingLeafId 即将开流的助手节点 id：其空气泡不定稿（不显示"未收到内容"占位），
-   *   与正常新发送时"正文首字出现前气泡隐藏"的表现一致。
-   * @param {string|null} pendingSummaryId 即将开流的压缩记录 id：以流式态渲染（"正在压缩上下文…"）。
-   * @returns {{ handles: Array<object>, byId: object<string, object> }} handles 为逐节点 UI 句柄（顺序与分支路径一致），
-   *   byId 按节点 id 索引同一批句柄
+   * Render the current branch into the UI (startup / session switch / branch switch / after forking); returns the per-node UI handles.
+   * Fork nodes (a parent with several children) carry a version switcher; the edit highlight is restored after re-rendering.
+   * @param {object|null} session session record (its leafId decides the branch); null only clears the message area
+   * @param {string|null} pendingLeafId id of the assistant node about to stream: its empty bubble is not finalized (no "no content
+   *   received" placeholder), matching how a normal new send hides the bubble until the first body character appears.
+   * @param {string|null} pendingSummaryId id of the compression record about to stream: rendered in streaming state ("compressing
+   *   context…").
+   * @returns {{ handles: Array<object>, byId: object<string, object> }} handles are the per-node UI handles (in branch path order),
+   *   byId indexes the same handles by node id
    */
   function renderBranch(session, pendingLeafId, pendingSummaryId) {
     var handles = [];
     var byId = {};
     SSC.UI.clearMessages();
     if (!session) {
-      refreshContextInfo(); /* 无会话 → 隐藏上下文使用指示 */
+      refreshContextInfo(); /* no session → hide the context usage indicator */
       return { handles: handles, byId: byId };
     }
-    /* 逐节点渲染分支：压缩记录 / 分叉版本条 + 思考区 + 定稿态 */
+    /* render the branch node by node: compression records / fork version bar + reasoning area + finalized state */
     branchPath(session.leafId).forEach(function (n) {
       if (n.role === 'summary') {
-        /* 压缩记录：默认仅一行记录，点击展开压缩全文；待压缩的记录保持流式态 */
+        /* compression record: a single row by default, clicking expands the full compressed text; records still being compressed stay in streaming state */
         var sumOpts = { id: n.id, count: countCompressedMessages(n.id), versions: versionsFor(n) };
         var sh = SSC.UI.addSummary(n.id === pendingSummaryId ? null : (n.content || null), sumOpts);
         if (n.id !== pendingSummaryId) {
           if (n.error) sh.finalize(n.content, n.error, false, false);
-          else if (n.interrupted) sh.finalize(n.content, null, true, true); /* 中断（无错误）→「上下文压缩已中断」而非“失败” */
+          else if (n.interrupted) sh.finalize(n.content, null, true, true); /* interrupted (no error) → "context compression interrupted" rather than "failed" */
           else sh.finalize(n.content, null, false, false);
         }
         if (n.inputTokens != null || n.outputTokens != null || n.cachedTokens != null ||
@@ -1920,12 +1980,12 @@
       var opts = { id: n.id };
       var versions = versionsFor(n);
       if (versions) opts.versions = versions;
-      if (n.images && n.images.length) opts.images = n.images; /* 带图片的 user 消息：气泡内文字下方渲染缩略图 */
+      if (n.images && n.images.length) opts.images = n.images; /* user message with images: render thumbnails below the text inside the bubble */
       var handle = SSC.UI.addMessage(n.role, n.content || null, opts);
       if (n.role === 'assistant') {
         if (n.thinking) {
           handle.thinkUpdate(n.thinking);
-          /* 正文已开始输出、或流正常结束 → 思考阶段完整；停止/出错中断且无正文 → 思考未完成 */
+          /* body text has started, or the stream ended normally → the reasoning phase is complete; stopped/failed with no body → reasoning incomplete */
           handle.thinkDone(!!n.content || !n.interrupted);
         }
         if (!n.content && n.id !== pendingLeafId) {
@@ -1935,7 +1995,7 @@
         } else if (n.interrupted) {
           handle.finalize(n.content, SSC.I18n.t('errInterrupted'), false, true);
         }
-        /* 显示本轮 token 用量与计时小字（无任何可用数据时隐藏） */
+        /* show this round's token usage and timing in small print (hidden when no data is available) */
         if (n.inputTokens != null || n.outputTokens != null || n.cachedTokens != null ||
             n.decodeTps != null || n.ttftMs != null) {
           handle.usage({
@@ -1950,14 +2010,14 @@
       handles.push(handle);
       byId[n.id] = handle;
     });
-    if (state.editingNode) SSC.UI.setEditing(state.editingNode); /* 编辑态高亮随重渲染恢复 */
-    refreshContextInfo(); /* 上下文使用指示随分支/会话变化刷新 */
+    if (state.editingNode) SSC.UI.setEditing(state.editingNode); /* the edit-mode highlight is restored after re-rendering */
+    refreshContextInfo(); /* the context usage indicator refreshes with the branch/session */
     return { handles: handles, byId: byId };
   }
 
   /**
-   * 切换生成中状态（同步更新 UI：发送禁用/停止按钮显隐）。
-   * @param {boolean} on true = 生成中
+   * Toggle the generating state (also updates the UI: sending disabled / stop button shown or hidden).
+   * @param {boolean} on true = generating
    * @returns {void}
    */
   function setStreaming(on) {
@@ -1967,8 +2027,8 @@
   }
 
   /**
-   * 当前活动模型配置；activeModelId 失效时回退到第一个模型。
-   * @returns {object|null} 模型配置 { id, label, endpoint, model, apiKey, contextWindow, supportsImages, thinkingIntensity, createdAt }；无模型时返回 null
+   * Current active model config; falls back to the first model when activeModelId is invalid.
+   * @returns {object|null} model config { id, label, endpoint, model, apiKey, contextWindow, supportsImages, thinkingIntensity, createdAt }; null when there is no model
    */
   function activeModel() {
     for (var i = 0; i < state.models.length; i++) {
@@ -1978,8 +2038,8 @@
   }
 
   /**
-   * 当前活动会话记录。
-   * @returns {object|null} 会话记录 { id, title, createdAt, updatedAt, rootId, leafId }；不存在时返回 null
+   * Current active session record.
+   * @returns {object|null} session record { id, title, createdAt, updatedAt, rootId, leafId }; null when it does not exist
    */
   function activeSession() {
     for (var i = 0; i < state.sessions.length; i++) {
@@ -1988,13 +2048,13 @@
     return null;
   }
 
-  /* ---------- 流式：增量处理 + checkpoint ---------- */
+  /* ---------- Streaming: incremental processing + checkpoint ---------- */
 
   /**
-   * 构造节点的 checkpoint 记录（空缓冲，等待流式增量填充）。
-   * @param {object} node 消息节点（assistant 或 summary；取 sessionId/id/parentId/role）
-   * @param {string} modelId 生成内容的模型 id
-   * @returns {object} checkpoint 记录 { sessionId, messageId, parentId, modelId, createdAt, content, thinking, role }
+   * Build a node's checkpoint record (empty buffer, waiting for streaming deltas).
+   * @param {object} node message node (assistant or summary; sessionId/id/parentId/role are taken)
+   * @param {string} modelId id of the model generating the content
+   * @returns {object} checkpoint record { sessionId, messageId, parentId, modelId, createdAt, content, thinking, role }
    */
   function makeCheckpointRec(node, modelId) {
     return {
@@ -2005,18 +2065,20 @@
   }
 
   /**
-   * 启动一次流式生成（send / fork / 上下文压缩共用）。
-   * 同时把 checkpoint 记录写盘（幂等；前置事务未包含时由此补齐，如压缩阶段的回复流）。
-   * 副作用：把 node.modelId 覆写为当前活动模型 id（分叉重新生成的节点建出时 modelId 为 null，
-   * 而用量回报与上下文估算都需按模型区分——不同分词器的 token 数不可混用）。
-   * @param {object} node 由流填充的节点（assistant 回复或 summary 压缩记录）
-   * @param {Array<{role: string, content: string|Array<object>}>} messages 完整请求体（OpenAI 格式，调用方构造；
-   *   含图片的 user 消息 content 为 parts 数组）
-   * @param {object} handle 该节点的 UI 句柄（addMessage / addSummary 返回值）
-   * @param {object} rec checkpoint 记录
+   * Start one streaming generation (shared by send / fork / context compression).
+   * The checkpoint record is also written to disk at the same time (idempotent; filled in here when the preceding transaction did not
+   * include it, e.g. the reply stream of the compression phase).
+   * Side effect: node.modelId is overwritten with the current active model id (nodes re-generated by a fork are created with modelId null,
+   * while usage reports and context estimates need to be model-specific — token counts from different tokenizers must not be mixed).
+   * @param {object} node node filled by the stream (assistant reply or summary compression record)
+   * @param {Array<{role: string, content: string|Array<object>}>} messages complete request body (OpenAI format, built by the caller;
+   *   user messages with images have a parts array as content)
+   * @param {object} handle UI handle of that node (return value of addMessage / addSummary)
+   * @param {object} rec checkpoint record
    * @param {object|null} opts { onSettled: function(stopped: boolean, errText: string|null): void }
-   *   定稿完成后的回调（压缩阶段用它衔接回复流；stopped/errText 语义同 finalizeStream）；可省略
-   * @returns {void} 无可用模型时直接返回
+   *   callback after finalization completes (the compression phase uses it to chain the reply stream; stopped/errText mean the same as in
+   *   finalizeStream); optional
+   * @returns {void} returns immediately when there is no usable model
    */
   function beginStream(node, messages, handle, rec, opts) {
     var model = activeModel();
@@ -2024,45 +2086,45 @@
     node.modelId = model.id;
     stream = {
       node: node, handle: handle, buf: { content: '', thinking: '' },
-      rec: rec, lastCk: 0, usage: null, /* 本轮用量（服务端在流末尾 chunk 返回） */
-      t0: performance.now(), firstTok: null, lastTok: null, /* 计时：首字延迟与解码速度用（onStreamDelta 填充） */
+      rec: rec, lastCk: 0, usage: null, /* this round's usage (returned by the server in the last chunk) */
+      t0: performance.now(), firstTok: null, lastTok: null, /* timings: used for time to first token and decode speed (filled by onStreamDelta) */
       onSettled: opts && opts.onSettled ? opts.onSettled : null
     };
     var controller = new AbortController();
     state.abort = controller;
     setStreaming(true);
 
-    persistOp(SSC.DB.checkpoint(rec)); /* 确保 checkpoint 在盘（幂等替换写） */
+    persistOp(SSC.DB.checkpoint(rec)); /* make sure the checkpoint is on disk (idempotent replacement write) */
 
     SSC.Api.stream(
       { endpoint: model.endpoint, model: model.model, apiKey: model.apiKey, thinkingIntensity: model.thinkingIntensity },
       messages,
       {
-        onThinking: function (t) { onStreamDelta(t, true); }, /* 思考增量 */
-        onToken: function (t) { onStreamDelta(t, false); }, /* 正文增量 */
+        onThinking: function (t) { onStreamDelta(t, true); }, /* reasoning delta */
+        onToken: function (t) { onStreamDelta(t, false); }, /* body delta */
         onUsage: function (u) {
-          if (stream) stream.usage = u; /* 记录本轮用量，定稿时写入节点 */
+          if (stream) stream.usage = u; /* record this round's usage; written into the node on finalize */
         },
-        onDone: function () { finalizeStream(null); }, /* 正常结束（含用户停止） */
-        onError: function (err) { finalizeStream(err && err.message ? err.message : String(err)); } /* 出错定稿 */
+        onDone: function () { finalizeStream(null); }, /* normal finish (including a user stop) */
+        onError: function (err) { finalizeStream(err && err.message ? err.message : String(err)); } /* finalize on error */
       },
       controller.signal
     );
   }
 
   /**
-   * 处理流式增量：累加到缓冲、同步到节点与 UI，并触发节流 checkpoint；
-   * 同时记录首个/最近增量到达时刻（firstTok / lastTok，供首字延迟与解码速度计算）。
-   * @param {string} t 增量文本（空则忽略）
-   * @param {boolean} isThinking true = 思考增量（写入 thinking），false = 正文增量（写入 content）
-   * @returns {void} 无进行中流时直接返回
+   * Handle a streaming delta: accumulate it in the buffer, sync it to the node and the UI, and trigger a throttled checkpoint;
+   * it also records when the first/latest delta arrived (firstTok / lastTok, used for time to first token and decode speed).
+   * @param {string} t delta text (empty is ignored)
+   * @param {boolean} isThinking true = reasoning delta (written into thinking), false = body delta (written into content)
+   * @returns {void} returns immediately when there is no in-flight stream
    */
   function onStreamDelta(t, isThinking) {
     var st = stream;
     if (!st || !t) return;
     var now = performance.now();
-    if (st.firstTok == null) st.firstTok = now; /* 首个增量（思考或正文）→ 首字时刻 */
-    st.lastTok = now; /* 持续刷新为最近增量时刻 */
+    if (st.firstTok == null) st.firstTok = now; /* first delta (reasoning or body) → first-token timestamp */
+    st.lastTok = now; /* continuously refreshed to the latest delta timestamp */
     if (isThinking) st.buf.thinking += t; else st.buf.content += t;
     st.node.content = st.buf.content;
     st.node.thinking = st.buf.thinking;
@@ -2072,9 +2134,9 @@
   }
 
   /**
-   * 自上次 checkpoint 后新增的字符数（正文 + 思考）。
-   * @param {object} st 进行中的流状态 { buf: {content, thinking}, rec, lastCk }
-   * @returns {number} 新增字符数
+   * Number of characters added since the last checkpoint (body + reasoning).
+   * @param {object} st in-flight stream state { buf: {content, thinking}, rec, lastCk }
+   * @returns {number} number of new characters
    */
   function checkpointGrowth(st) {
     return (st.buf.content.length - st.rec.content.length) +
@@ -2082,7 +2144,7 @@
   }
 
   /**
-   * 节流 checkpoint：满足最小增量（CHECK_MIN_GROWTH）与最小间隔（CHECK_INTERVAL_MS）时落盘。
+   * Throttled checkpoint: persists when the minimum growth (CHECK_MIN_GROWTH) and the minimum interval (CHECK_INTERVAL_MS) are met.
    * @returns {void}
    */
   function maybeCheckpoint() {
@@ -2094,8 +2156,9 @@
   }
 
   /**
-   * 把当前缓冲写入 message-cache（force=true 忽略节流条件，用于页面隐藏/关闭前尽力落盘）。
-   * @param {boolean} force true = 忽略最小增量/间隔条件立即落盘
+   * Write the current buffer into message-cache (force=true ignores the throttle conditions, used for a best-effort write before the page
+   * is hidden/closed).
+   * @param {boolean} force true = ignore the minimum growth/interval conditions and persist immediately
    * @returns {void}
    */
   function doCheckpoint(force) {
@@ -2112,11 +2175,12 @@
   }
 
   /**
-   * 定稿：把完整助手消息写入 messages、删除 checkpoint、更新会话（单事务，fire-and-forget）。
-   * 完成/停止/出错三种结局统一在此收尾：stopped 或出错时节点打 interrupted 标记；
-   * 并按流内计时计算首字延迟（ttftMs）与解码速度（decodeTps）写入节点。
-   * @param {string|null} errText 错误描述；null 表示正常完成（用户停止也走此入口传 null）
-   * @returns {void} 无进行中流时直接返回
+   * Finalize: write the complete assistant message into messages, delete the checkpoint and update the session (single transaction,
+   * fire-and-forget).
+   * The three outcomes done/stopped/failed all wrap up here: on stop or failure the node is flagged interrupted;
+   * time to first token (ttftMs) and decode speed (decodeTps) are computed from the in-stream timings and written into the node.
+   * @param {string|null} errText error description; null means a normal completion (a user stop also enters here with null)
+   * @returns {void} returns immediately when there is no in-flight stream
    */
   function finalizeStream(errText) {
     var st = stream;
@@ -2133,14 +2197,15 @@
     node.thinking = st.buf.thinking;
     node.error = errText || null;
     node.interrupted = (stopped || errText) ? 1 : 0;
-    /* 写入本轮用量（API 未返回时为 null，可为空） */
+    /* write this round's usage (null when the API did not return it; may be empty) */
     node.inputTokens = st.usage ? st.usage.inputTokens : null;
     node.outputTokens = st.usage ? st.usage.outputTokens : null;
     node.cachedTokens = st.usage ? st.usage.cachedTokens : null;
-    /* 首字延迟（ms）：请求起点 → 首个增量（思考或正文）；未收到任何增量时为 null */
+    /* time to first token (ms): request start → first delta (reasoning or body); null when no delta was received */
     node.ttftMs = st.firstTok != null ? st.firstTok - st.t0 : null;
-    /* 解码速度（输出 token/秒）：服务端回报的输出 token ÷ 首字至定稿时长；
-       解码窗口短于 MIN_MEASURE_MS（如极短回复）或服务端未回报 outputTokens 时不可靠，置 null */
+    /* decode speed (output tokens/second): output tokens reported by the server ÷ time from first token to finalization;
+       unreliable when the decode window is shorter than MIN_MEASURE_MS (e.g. a very short reply) or the server reported no
+       outputTokens, so it is set to null */
     node.decodeTps = null;
     if (node.ttftMs != null && st.usage && st.usage.outputTokens != null && st.usage.outputTokens > 0) {
       var decodeDurMs = performance.now() - st.firstTok;
@@ -2151,7 +2216,7 @@
     if (session) session.updatedAt = Date.now();
 
     st.handle.finalize(node.content, node.error, stopped);
-    /* 气泡下方小字显示 token 用量与计时（无可用数据时保持隐藏） */
+    /* small print below the bubble shows token usage and timings (stays hidden when no data is available) */
     st.handle.usage({
       inputTokens: node.inputTokens,
       outputTokens: node.outputTokens,
@@ -2160,17 +2225,17 @@
       ttftMs: node.ttftMs
     });
     setStreaming(false);
-    if (session) SSC.UI.setSessions(state.sessions, state.activeSessionId); /* 刷新侧边栏 */
-    refreshContextInfo(); /* 本轮用量已写入节点 → 刷新上下文使用指示 */
+    if (session) SSC.UI.setSessions(state.sessions, state.activeSessionId); /* refresh the sidebar */
+    refreshContextInfo(); /* this round's usage is now in the node → refresh the context usage indicator */
 
     persistOp(SSC.DB.commitFinalize(node, session || null));
-    /* 压缩阶段结束：回调调用方续接（stopped/失败由回调自行处理，不启动回复流） */
+    /* compression phase finished: call back so the caller can continue (the callback handles stopped/failed itself and does not start a reply stream) */
     if (st.onSettled) st.onSettled(stopped, node.error);
   }
 
   /**
-   * 持久化 fire-and-forget：失败仅告警，不阻断 UI（内存状态为权威来源）。
-   * @param {Promise<void>|null} p 持久化操作 Promise；dbBroken 或 p 为 null 时跳过
+   * Fire-and-forget persistence: failures only warn and never block the UI (in-memory state is the source of truth).
+   * @param {Promise<void>|null} p persistence operation Promise; skipped when dbBroken or p is null
    * @returns {void}
    */
   function persistOp(p) {
@@ -2181,19 +2246,20 @@
   }
 
   /**
-   * 安全 trim：null/undefined 按空串处理。
-   * @param {*} s 任意值
-   * @returns {string} 去除首尾空白后的字符串
+   * Safe trim: null/undefined is treated as an empty string.
+   * @param {*} s any value
+   * @returns {string} the string with leading and trailing whitespace removed
    */
   function trim(s) {
     return String(s == null ? '' : s).trim();
   }
 
   /**
-   * 解析表单的上下文窗口大小：纯数字且 0 < 值 ≤ MAX_CONTEXT_WINDOW 才合法；
-   * 为空或非法时回退缺省 131072（128K）。UI 层已过滤非数字，此处为防御性复检。
-   * @param {*} v 表单原始值（string，可能为空）
-   * @returns {number} 正整数上下文窗口大小
+   * Parse the form's context window size: valid only when it is all digits and 0 < value ≤ MAX_CONTEXT_WINDOW;
+   * empty or invalid values fall back to the default 131072 (128K). The UI layer already filters out non-digits; this is a defensive
+   * re-check.
+   * @param {*} v raw form value (string, may be empty)
+   * @returns {number} positive-integer context window size
    */
   function parseContextWindow(v) {
     var s = String(v == null ? '' : v).trim();
@@ -2205,30 +2271,33 @@
   }
 
   /**
-   * 解析表单的「支持图片输入」勾选：仅 "true"（非空且等于 true）视为启用；空串/其它值一律禁用（默认不启用）。
-   * @param {*} v 表单原始值（string，'true' 或 ''）
-   * @returns {boolean} true = 该模型启用图片输入
+   * Parse the form's "supports image input" checkbox: only "true" (non-empty and equal to true) counts as enabled; an empty string or any
+   * other value disables it (disabled by default).
+   * @param {*} v raw form value (string, 'true' or '')
+   * @returns {boolean} true = this model has image input enabled
    */
   function parseSupportsImages(v) {
     return String(v == null ? '' : v).trim() === 'true';
   }
 
   /**
-   * 解析表单的「思考强度」：任意自定义字符串（不限制格式），去除首尾空白；
-   * 为空时返回空串（表示不设置，请求体不带该字段）。
-   * @param {*} v 表单原始值（string，可能为空）
-   * @returns {string} 思考强度自定义值；未填写时为空串
+   * Parse the form's "thinking intensity": any custom string (no format restriction), with leading/trailing whitespace removed;
+   * an empty value returns an empty string (meaning not set, so the request body omits the field).
+   * @param {*} v raw form value (string, may be empty)
+   * @returns {string} the custom thinking-intensity value; empty string when not filled in
    */
   function parseThinkingIntensity(v) {
     return trim(v);
   }
 
   /**
-   * 判断即将发送的请求是否含图片：待发送图片（新 user 消息）非空，
-   * 或分支历史中任一消息携带图片（请求体包含完整历史，历史有图即多模态请求）。
-   * @param {Array<string>|null} pendingImages 新 user 消息携带的待发送图片（null = 无）
-   * @param {string|null} headId 历史末端节点 id（请求包含 branchPath(headId) 的历史）；null/无会话 = 不看历史
-   * @returns {boolean} true = 请求将包含图片
+   * Whether the request about to be sent contains images: pending images (new user message) are non-empty,
+   * or any message in the branch history carries images (the request body contains the full history, so any image in the history makes it
+   * a multimodal request).
+   * @param {Array<string>|null} pendingImages pending images carried by the new user message (null = none)
+   * @param {string|null} headId history end node id (the request includes the history of branchPath(headId)); null/no session = do not
+   *   look at the history
+   * @returns {boolean} true = the request will contain images
    */
   function requestContainsImages(pendingImages, headId) {
     if (pendingImages && pendingImages.length) return true;
@@ -2241,8 +2310,8 @@
   }
 
   /**
-   * 把「当前模型是否支持图片输入」状态同步给 UI（驱动输入区行内提示）；
-   * 活动模型发生任何变化（保存/新增/编辑/删除/切换/启动）后调用。
+   * Sync the "does the current model support image input" state to the UI (drives the inline hint in the input area);
+   * called after any change of the active model (save/add/edit/delete/switch/startup).
    * @returns {void}
    */
   function syncModelImageSupportUI() {
@@ -2252,6 +2321,6 @@
 
   SSC.App = App;
 
-  // 程序入口（script 位于 body 末尾，DOM 已就绪）
+  // Program entry (the script sits at the end of body, so the DOM is ready)
   SSC.App.init();
 })();

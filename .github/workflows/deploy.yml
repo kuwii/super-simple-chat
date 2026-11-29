@@ -25,8 +25,8 @@ jobs:
         uses: actions/checkout@v4
       - name: Setup Pages
         uses: actions/configure-pages@v5
-      # cache-bust 与仓库链接替换统一在 dev/cache-bust.sh 中维护（与 nix 构建共用），
-      # 含占位符残留校验，失败即中断部署
+      # Cache-bust and repository link replacement are maintained in dev/cache-bust.sh (shared with the nix build),
+      # including the leftover-placeholder check, which aborts the deployment on failure
       - name: Cache-bust assets & set code repo link
         run: dev/cache-bust.sh app https://github.com/kuwii/super-simple-chat
       - name: Upload artifact

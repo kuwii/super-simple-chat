@@ -1,124 +1,126 @@
+[ English | [中文](README.zh_CN.md) ]
+
 # mock-llm
 
-零依赖（仅使用 Node.js 内置模块）的 OpenAI 兼容 Chat Completions mock 服务，用于 super-simple-chat 前端的**本地端到端测试**：
+A zero-dependency (Node.js built-in modules only) OpenAI-compatible Chat Completions mock server for **local end-to-end testing** of the super-simple-chat frontend:
 
-- 不消耗真实 LLM API 的 token 额度；
-- 只监听回环地址（默认 `127.0.0.1`），请求与数据不出本机，不会意外访问外网或泄露对话内容；
-- 应答内容、节奏、错误行为均可通过控制接口随时调整，agent / 测试脚本无需改代码或重启进程。
+- it consumes no token quota of a real LLM API;
+- it only listens on the loopback address (`127.0.0.1` by default), so requests and data never leave the machine and it never accidentally reaches the internet or leaks conversation content;
+- the reply content, pace and error behavior can be adjusted at any time through the control endpoints, so agents / test scripts never need to change code or restart the process.
 
-## 目录
+## Layout
 
-- `index.js` — HTTP 入口：CLI 参数、路由（LLM 端点 + `/__mock/*` 控制端点）、请求日志
-- `behavior.js` — 行为（scenario）定义与 OpenAI 兼容响应构造（SSE 流 / 非流式 JSON）
+- `index.js` — HTTP entry point: CLI arguments, routing (LLM endpoint + `/__mock/*` control endpoints), request log
+- `behavior.js` — behavior (scenario) definitions and OpenAI-compatible response construction (SSE stream / non-streaming JSON)
 
-## 快速开始
+## Quick start
 
 ```sh
-# 启动（默认端口 8787，仅监听 127.0.0.1）
+# Start (default port 8787, listening on 127.0.0.1 only)
 node dev/mock-llm/index.js
-node dev/mock-llm/index.js --port 18787        # 指定端口
-node dev/mock-llm/index.js --host 127.0.0.1    # 显式指定监听地址（默认已如此）
+node dev/mock-llm/index.js --port 18787        # choose a port
+node dev/mock-llm/index.js --host 127.0.0.1    # explicitly set the listen address (already the default)
 ```
 
-启动参数：
+Startup arguments:
 
-| 参数 | 默认值 | 说明 |
+| Argument | Default | Description |
 | --- | --- | --- |
-| `--port PORT` | `8787` | 监听端口；端口被占用时进程报错退出（与 `bin/super-simple-chat` 行为一致），请换端口 |
-| `--host HOST` | `127.0.0.1` | 监听地址，保持回环即可保证不出本机 |
-| `-h, --help` | — | 打印用法 |
+| `--port PORT` | `8787` | Listen port; when the port is already in use the process exits with an error (same behavior as `bin/super-simple-chat`), so pick another port |
+| `--host HOST` | `127.0.0.1` | Listen address; keeping it on loopback guarantees nothing leaves the machine |
+| `-h, --help` | — | Print the usage |
 
-前端接入：在设置页把 **API Endpoint** 填为 `http://127.0.0.1:8787/v1`（或 `http://127.0.0.1:8787`，前端会自动补全路径），**Model name** 任意（mock 原样回显），**API Key** 任意（除非行为设置了 `expectToken`）。
+Connecting the frontend: on the settings page set **API Endpoint** to `http://127.0.0.1:8787/v1` (or `http://127.0.0.1:8787`; the frontend completes the path automatically), **Model name** to anything (the mock echoes it back), and **API Key** to anything (unless a behavior sets `expectToken`).
 
-## 端点一览
+## Endpoint overview
 
-| 端点 | 方法 | 说明 |
+| Endpoint | Method | Description |
 | --- | --- | --- |
-| `/v1/chat/completions`（亦接受 `/chat/completions`） | POST | OpenAI 兼容 LLM 端点，应答由"当前行为"决定 |
-| `/__mock/behavior` | GET | 查看当前行为与剩余生效次数 |
-| `/__mock/behavior` | POST | 设定行为（body 为行为字段的部分集，可附带 `times`） |
-| `/__mock/requests` | GET | 最近 N 次 LLM 请求日志（`?n=20`，最新在前，上限 100 条） |
-| `/__mock/requests/last` | GET | 最近一次 LLM 请求的完整记录 |
-| `/__mock/reset` | POST | 行为恢复默认、清空请求日志 |
-| `/__mock/health` | GET | 健康检查（`{"ok":true}`） |
+| `/v1/chat/completions` (also accepts `/chat/completions`) | POST | OpenAI-compatible LLM endpoint; the reply is decided by the "current behavior" |
+| `/__mock/behavior` | GET | Show the current behavior and the number of remaining uses |
+| `/__mock/behavior` | POST | Set the behavior (the body is any subset of the behavior fields, optionally with `times`) |
+| `/__mock/requests` | GET | Recent N LLM request log entries (`?n=20`, newest first, at most 100) |
+| `/__mock/requests/last` | GET | Complete record of the most recent LLM request |
+| `/__mock/reset` | POST | Restore the default behavior and clear the request log |
+| `/__mock/health` | GET | Health check (`{"ok":true}`) |
 
-LLM 端点已开启 CORS（`Access-Control-Allow-Origin: *` 等），可从任意源（如静态服务的 9998 端口）直接 fetch。
+CORS is enabled on the LLM endpoint (`Access-Control-Allow-Origin: *` etc.), so it can be fetched directly from any origin (e.g. the static site on port 9998).
 
-## 行为字段
+## Behavior fields
 
-设定行为：`POST /__mock/behavior`，body 为下面字段的**任意子集**，未给出的字段沿用默认值：
+Set a behavior with `POST /__mock/behavior`; the body is **any subset** of the fields below and omitted fields keep their default values:
 
-| 字段 | 类型 | 默认值 | 说明 |
+| Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `mode` | string | `"reply"` | 行为模式，见下表 |
-| `text` | string | `这是 mock-llm 生成的回复。` | 回复正文（`reply` / `thinking` 模式） |
-| `thinking` | string | `""`（`thinking` 模式为 `（mock 思考过程）`） | 思考文本，先于正文以 `reasoning_content` 块流出 |
-| `chunkSize` | int ≥ 1 | `10` | 每个 SSE 块的字符数 |
-| `delayMs` | int ≥ 0 | `5` | 块间延迟（毫秒），测"停止生成"等场景可调大 |
-| `sendUsage` | boolean | `true` | 流末尾是否附 usage 块（`stream:false` 时是否附 usage 字段） |
-| `usage` | object | `{prompt_tokens:10, completion_tokens:20, cached_tokens:0}` | usage 数值，均可选非负整数 |
-| `status` | 100..599 | `500` | `http-error` 模式返回的 HTTP 状态码 |
-| `errorText` | string | — | `http-error` 模式返回的 `{error.message}` 文案 |
-| `breakAfter` | int ≥ 0 | `0` | `stream-break` 模式发送多少个块后断流；`0` = 总块数的一半（至少 1 块） |
-| `expectToken` | string | `""` | 非空时要求请求携带 `Authorization: Bearer <该值>`，不匹配回 401 |
+| `mode` | string | `"reply"` | Behavior mode, see the table below |
+| `text` | string | `这是 mock-llm 生成的回复。` | Reply body (`reply` / `thinking` modes) |
+| `thinking` | string | `""` (`（mock 思考过程）` in `thinking` mode) | Reasoning text, streamed before the body as `reasoning_content` chunks |
+| `chunkSize` | int ≥ 1 | `10` | Characters per SSE chunk |
+| `delayMs` | int ≥ 0 | `5` | Delay between chunks (ms); increase it to test scenarios such as "stop generating" |
+| `sendUsage` | boolean | `true` | Whether to append a usage chunk at the end of the stream (whether to include the usage field when `stream:false`) |
+| `usage` | object | `{prompt_tokens:10, completion_tokens:20, cached_tokens:0}` | Usage numbers, each an optional non-negative integer |
+| `status` | 100..599 | `500` | HTTP status code returned by `http-error` mode |
+| `errorText` | string | — | `{error.message}` text returned by `http-error` mode |
+| `breakAfter` | int ≥ 0 | `0` | How many chunks `stream-break` mode sends before breaking the stream; `0` = half of the total (at least 1 chunk) |
+| `expectToken` | string | `""` | When non-empty, the request must carry `Authorization: Bearer <that value>`, otherwise 401 is returned |
 
-另可附带 `times`（int ≥ 1）：行为只生效 N 次 LLM 请求后自动恢复默认（例如"只让下一次请求报错"）。
+You may also pass `times` (int ≥ 1): the behavior only applies to N LLM requests and then automatically reverts to the default (e.g. "only make the next request fail").
 
-### 模式
+### Modes
 
-| `mode` | 行为 | 典型用途 |
+| `mode` | Behavior | Typical use |
 | --- | --- | --- |
-| `reply` | 流式返回 `text`（`stream:false` 时回完整 JSON） | 正常聊天、流式渲染、token 统计 |
-| `echo` | 回显请求 `messages` 中最后一条 user 消息的 content（content parts 数组回显为 JSON 字符串） | 校验请求体内容（尤其图片 base64 data URL 的完整性） |
-| `thinking` | 先逐块流出 `reasoning_content`（`thinking` 字段），再流正文 | 思考块 UI |
-| `stream-break` | 发出前 N 块后直接断开连接，**不**发 `finish_reason` / `[DONE]` | 客户端"流中断"错误路径 |
-| `http-error` | 非流式，直接回 `status` + `{"error":{"message": errorText}}` | 401 / 429 / 5xx 等错误提示路径 |
+| `reply` | Stream back `text` (a complete JSON body when `stream:false`) | Normal chat, streaming rendering, token statistics |
+| `echo` | Echo the content of the last user message in the request `messages` (a content parts array is echoed as a JSON string) | Verify request body content (especially the integrity of image base64 data URLs) |
+| `thinking` | Stream `reasoning_content` chunk by chunk first (`thinking` field), then the body | Reasoning block UI |
+| `stream-break` | Send the first N chunks and then drop the connection, **without** `finish_reason` / `[DONE]` | The client's "stream interrupted" error path |
+| `http-error` | Non-streaming, directly returns `status` + `{"error":{"message": errorText}}` | Error paths such as 401 / 429 / 5xx |
 
-SSE 流的标准形态（与真实 OpenAI API 一致）：若干 `delta` 块 → `delta: {}` + `finish_reason: "stop"` 块 → （若 `sendUsage`）`choices: []` + `usage` 块 → `data: [DONE]`。请求携带 `reasoning_effort` 时 mock 照常应答（该字段仅用于校验前端是否正确发送）。
+The standard shape of an SSE stream (identical to the real OpenAI API): a few `delta` chunks → a `delta: {}` + `finish_reason: "stop"` chunk → (if `sendUsage`) a `choices: []` + `usage` chunk → `data: [DONE]`. When the request carries `reasoning_effort` the mock replies normally (the field is only used to verify that the frontend sends it correctly).
 
-## 使用示例
+## Usage examples
 
 ```sh
-# 默认行为下直接聊天（无需设定）
+# Chat directly with the default behavior (no setup needed)
 curl -N -X POST http://127.0.0.1:8787/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"any","messages":[{"role":"user","content":"hi"}]}'
 
-# 下一次请求模拟 429 限流，之后自动恢复默认
+# Simulate a 429 rate limit for the next request, then revert to the default automatically
 curl -X POST http://127.0.0.1:8787/__mock/behavior \
   -d '{"mode":"http-error","status":429,"errorText":"rate limited","times":1}'
 
-# 慢速流式（每块 500ms），配合"停止生成"测试
+# Slow streaming (500ms per chunk) for testing "stop generating"
 curl -X POST http://127.0.0.1:8787/__mock/behavior \
   -d '{"text":"一段很长的回复……","chunkSize":4,"delayMs":500}'
 
-# 校验前端发出的请求体（图片消息会带 content parts 数组）
+# Inspect the request body sent by the frontend (image messages carry a content parts array)
 curl -s http://127.0.0.1:8787/__mock/requests/last
 
-# 查当前行为 / 重置
+# Show the current behavior / reset
 curl -s http://127.0.0.1:8787/__mock/behavior
 curl -X POST http://127.0.0.1:8787/__mock/reset
 ```
 
-测试脚本（playwright）中的典型用法：
+A typical use in a test script (playwright):
 
 ```js
-// 发送一条消息并断言 mock 回复出现在界面上
+// Send a message and assert that the mock reply appears in the UI
 await page.getByRole('button', { name: /Send|发送/ }).click();
 await page.waitForSelector('text=这是 mock-llm 生成的回复', { timeout: 10000 });
 
-// 反向断言前端发出的请求体（经 mock 的请求日志）
+// Assert in the other direction on the request body sent by the frontend (via the mock request log)
 const last = await (await fetch('http://127.0.0.1:8787/__mock/requests/last')).json();
 // last.request.body.messages / last.request.auth / ...
 ```
 
-请求日志条目结构：`{ id, ts, path, model, stream, mode, auth, body }`（`id` 单调递增，与 SSE chunk 的 `chatcmpl-mock-<id>` 对应，便于和 stdout 日志对照）。
+Request log entry structure: `{ id, ts, path, model, stream, mode, auth, body }` (`id` increases monotonically and matches the `chatcmpl-mock-<id>` of the SSE chunks, so entries can be cross-referenced with the stdout log).
 
-## 约定与注意
+## Conventions and caveats
 
-- **确定性**：默认无随机数、延迟极短（5ms / 块），测试可复现且快；需要"慢"时显式调大 `delayMs`。
-- **不出本机**：保持 `--host` 为回环地址；mock 不访问任何外部资源。
-- **端口冲突**：启动前请确认目标端口未被占用（`ss -ltnp` / `lsof -i :<port>`），被占用时进程会直接报错退出。
-- **日志**：每次 LLM 请求与控制操作都会打印一行到 stdout（`[mock-llm] #id POST ...`），排错时直接读进程输出即可。
-- **不属于产品**：mock-llm 是 `dev/` 下的开发工具，不参与 `app/` 静态产物与部署流程（`dev/cache-bust.sh` 只遍历 `app/` 目录）。
-- 修改代码时遵守仓库的注释标准（每个函数带 JSDoc：功能描述、`@param`、`@returns`、必要时 `@throws`）。
+- **Determinism**: by default there is no randomness and delays are very short (5ms per chunk), so tests are reproducible and fast; raise `delayMs` explicitly when you need things to be "slow".
+- **Nothing leaves the machine**: keep `--host` on a loopback address; the mock never accesses any external resource.
+- **Port conflicts**: before starting, make sure the target port is free (`ss -ltnp` / `lsof -i :<port>`); when it is in use the process exits with an error directly.
+- **Logging**: every LLM request and control operation prints one line to stdout (`[mock-llm] #id POST ...`); when debugging, just read the process output.
+- **Not part of the product**: mock-llm is a development tool under `dev/` and is not part of the static `app/` output or the deployment flow (`dev/cache-bust.sh` only walks the `app/` directory).
+- When changing the code, follow the repository's comment standard (every function has a JSDoc block: description, `@param`, `@returns`, and `@throws` when relevant).

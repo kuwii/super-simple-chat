@@ -1,32 +1,36 @@
 /*
- * markdown.js — 轻量级 Markdown 渲染器（零依赖、纯 DOM 构建）。
+ * markdown.js — lightweight Markdown renderer (zero dependencies, builds plain DOM).
  *
- * 支持范围（助手正文渲染）：
- * - 加粗：`**x**` / `__x__`
- * - 斜体：`*x*` / `_x_`
- * - 删除线：`~~x~~`
- * - 标题：`#` ~ `######`（ATX 式，# 后须有空格；行尾闭合 # 序列会被剥除）
- * - 分割线：单行 ≥3 个 `-` / `*` / `_`（可含空格，如 `- - -`）
- * - 代码块：``` / ~~~ 围栏（不做高亮；块内内容按原文显示、不解析 Markdown；
- *   流式中未闭合的围栏同样按代码块渲染）
- * - 行内代码：`x`（内容按原文显示；支持单/双反引号定界，可内嵌单个反引号）
- * - 引用块：`>` 前缀（块内可再解析段落 / 列表 / 表格 / 标题 / 分割线 / 代码块 / 嵌套引用）
- * - 无序 / 有序列表（含缩进嵌套、有序列表起始号）
- * - GFM 管道表格（含 `:---` / `:--:` / `---:` 对齐）
+ * Supported (for rendering assistant replies):
+ * - Bold: `**x**` / `__x__`
+ * - Italic: `*x*` / `_x_`
+ * - Strikethrough: `~~x~~`
+ * - Headings: `#` to `######` (ATX style; a space is required after the #s; a trailing closing # sequence is stripped)
+ * - Horizontal rule: a single line with ≥3 `-` / `*` / `_` (spaces allowed, e.g. `- - -`)
+ * - Code blocks: ``` / ~~~ fences (no highlighting; block content is shown verbatim and not parsed as Markdown;
+ *   an unclosed fence while streaming is rendered as a code block as well)
+ * - Inline code: `x` (content shown verbatim; supports single/double backtick delimiters and may contain a single backtick)
+ * - Blockquotes: `>` prefix (the quoted block is itself block-parsed: paragraphs / lists / tables / headings /
+ *   horizontal rules / code blocks / nested quotes)
+ * - Unordered / ordered lists (including indented nesting and the start number of ordered lists)
+ * - GFM pipe tables (with `:---` / `:--:` / `---:` alignment)
  *
- * 明确不做：
- * - 不解析 / 不渲染自定义 HTML（全部输出用 DOM API 构建，天然避免 XSS）
- * - 不解析链接、图片、Setext 式标题（下划线 / 等号线式）等；
- *   这些语法会按字面文本原样显示
- * - 引用块只接受 `>` 开头的行（不支持惰性续行），块内空行不会结束引用块
- * - 下划线 `_` / `__` 的强调受词边界约束，避免误伤 snake_case
- * - 块级判定偏宽松：标题 / 分割线 / 代码围栏 / 引用 / 列表 / 表格行紧跟段落后也开新块
- *   （不严格遵循 CommonMark 的“不可打断段落”规则，贴合 LLM 输出习惯）
+ * Explicitly not supported:
+ * - Custom HTML is neither parsed nor rendered (everything is built with DOM APIs, which rules out XSS by design)
+ * - Links, images, Setext-style headings (underlined with = / -) and the like are not parsed;
+ *   such syntax is shown as literal text
+ * - Blockquotes only accept lines starting with `>` (lazy continuation is unsupported); blank lines inside a quote
+ *   do not end it
+ * - Emphasis with `_` / `__` is constrained by word boundaries so that snake_case is not damaged
+ * - Block detection is on the lenient side: headings / horizontal rules / code fences / quotes / lists / table rows
+ *   start a new block even when they directly follow a paragraph (CommonMark's "must not interrupt a paragraph" rule
+ *   is not followed strictly, matching how LLMs tend to emit output)
  *
- * 设计约束：
- * - 流式场景下每次调用传入“截至当前的完整正文”，本模块无状态，可任意重复调用
- *   （幂等：清空容器后重建）；调用方负责决定是否重渲染。
- * - 段落 / 列表项保留换行（pre-wrap），因此单换行仍显示为换行，贴合聊天体验。
+ * Design constraints:
+ * - While streaming, each call receives "the complete text so far"; this module is stateless and can be called
+ *   repeatedly (idempotent: clears the container and rebuilds); the caller decides whether to re-render.
+ * - Paragraphs / list items preserve line breaks (pre-wrap), so a single newline still renders as a line break,
+ *   matching the chat experience.
  */
 (function () {
   'use strict';
@@ -35,12 +39,13 @@
 
   var MD = {};
 
-  /* 空白（仅空格 / 制表符；行内切分后不含换行）与词字符（含 CJK / 数字 / _）判定 */
+  /* whitespace (spaces / tabs only; lines are already split, so no newlines) and word character (including CJK / digits / _) predicates */
   var RE_SPACE = /[ \t]/;
   var RE_WORD = /[\p{L}\p{N}_]/u;
 
-  /* 行内强调标记定义：mark 越长越优先（同一位置 ** 先于 *）。
-     boundary=true 表示开/闭两侧需满足词边界（仅 _ / __，防止 snake_case 误判）。 */
+  /* Inline emphasis marker definitions: longer marks take priority (at the same position ** beats *).
+     boundary=true means both sides of the opening/closing mark must satisfy a word boundary (only _ / __, to avoid
+     misreading snake_case). */
   var INLINE_MARKS = [
     { mark: '**', tag: 'strong', boundary: false },
     { mark: '__', tag: 'strong', boundary: true },
@@ -49,33 +54,33 @@
     { mark: '_', tag: 'em', boundary: true }
   ];
 
-  /* 列表项匹配：(缩进)(标记)(内容)；有序标记支持 1. / 1) 两种写法。 */
+  /* list item match: (indent)(marker)(content); ordered markers accept both 1. and 1) */
   var RE_LIST_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+([\s\S]*)$/;
 
-  /* 分隔行单元格：可选的对齐冒号 + 至少一个短横线。 */
+  /* separator row cell: optional alignment colon + at least one hyphen */
   var RE_TABLE_CELL_SEP = /^:?-+:?$/;
 
-  /* 标题：至多 3 个前导空格 + 1~6 个 # + 至少一个空格/制表符 + 标题内容（可为空）。 */
+  /* heading: at most 3 leading spaces + 1~6 # + at least one space/tab + heading content (may be empty) */
   var RE_HEADING = /^ {0,3}(#{1,6})[ \t]+(.*)$/;
 
-  /* 分割线：≥3 个同种 - / * / _（可含空格/制表符）。判定须先于列表：`- - -` 同时符合
-     列表项格式，分割线优先。 */
+  /* horizontal rule: ≥3 of the same - / * / _ (spaces/tabs allowed). This must be checked before lists: `- - -`
+     also matches the list item format, and the horizontal rule wins. */
   var RE_HR = /^ {0,3}([-*_])([ \t]*\1){2,}[ \t]*$/;
 
-  /* 代码围栏起始行：≥3 个反引号或波浪号（至多 3 个前导空格），后跟可选信息串（语言名，v1 不使用）。 */
+  /* code fence opening line: ≥3 backticks or tildes (at most 3 leading spaces), followed by an optional info string (language name, unused in v1) */
   var RE_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
 
-  /* 引用块行：至多 3 个前导空格 + `>`（`>` 后的单个空格由 renderBlockquote 剥除）。 */
+  /* blockquote line: at most 3 leading spaces + `>` (a single space after `>` is stripped by renderBlockquote) */
   var RE_QUOTE = /^ {0,3}>/;
 
-  /* ---------- 对外接口 ---------- */
+  /* ---------- Public API ---------- */
 
   /**
-   * 将 Markdown 文本渲染进容器元素（先清空容器再重建，幂等）。
-   * 流式场景下每次传入“截至当前的完整正文”即可安全重渲染。
-   * @param {Element} container 目标容器（助手正文 .content）
-   * @param {string} text 完整 Markdown 文本
-   * @param {boolean} streaming true = 流式中，在内容末尾追加一个闪烁光标 ▍
+   * Render Markdown text into a container element (clears the container first and rebuilds, idempotent).
+   * While streaming, passing "the complete text so far" on every call is safe to re-render.
+   * @param {Element} container target container (the assistant content, .content)
+   * @param {string} text complete Markdown text
+   * @param {boolean} streaming true = streaming; appends a blinking cursor ▍ at the end of the content
    * @returns {void}
    */
   MD.renderInto = function (container, text, streaming) {
@@ -88,15 +93,17 @@
     if (streaming && lastBlock) appendCursor(lastBlock);
   };
 
-  /* ---------- 块级解析 ---------- */
+  /* ---------- Block-level parsing ---------- */
 
   /**
-   * 块级解析主循环：跳过空行，按 代码围栏 / 标题 / 分割线 / 表格 / 列表 / 引用块 / 段落
-   * 的优先级识别块并追加到 parent。判定顺序即优先级：如 `- - -` 先于列表命中分割线，
-   * 代码围栏最先判定以整体跳过围栏内容（块内行不再参与块级判定）。
-   * @param {Element} parent 块级容器
-   * @param {Array<string>} lines 已按行切分的文本
-   * @returns {Element|null} 最后一个渲染出的块级元素（供流式光标定位）；无块时返回 null
+   * Block-level main loop: skip blank lines, recognize blocks in the priority order code fence / heading /
+   * horizontal rule / table / list / blockquote / paragraph, and append them to parent. The check order is the
+   * priority: e.g. `- - -` hits the horizontal rule before the list, and code fences are checked first so the fence
+   * content is skipped as a whole (lines inside the block no longer take part in block detection).
+   * @param {Element} parent block container
+   * @param {Array<string>} lines text split into lines
+   * @returns {Element|null} the block element rendered last (for positioning the streaming cursor); null when no
+   *   block was rendered
    */
   function renderBlocks(parent, lines) {
     var lastBlock = null;
@@ -134,18 +141,18 @@
   }
 
   /**
-   * 渲染一个段落：连续的“非空、非列表项、非表格起点”行，行间用 \n 文本节点分隔
-   *（配合 pre-wrap 使单换行显示为换行）。
-   * @param {Element} parent 块级容器
-   * @param {Array<string>} lines 全部行
-   * @param {number} start 段落起始行下标
-   * @returns {HTMLParagraphElement} 段落元素
+   * Render one paragraph: consecutive lines that are "non-blank, not a list item, not a table start", separated by
+   * \n text nodes (together with pre-wrap this makes a single newline a line break).
+   * @param {Element} parent block container
+   * @param {Array<string>} lines all lines
+   * @param {number} start index of the paragraph's first line
+   * @returns {HTMLParagraphElement} paragraph element
    */
   function renderParagraph(parent, lines, start) {
     var p = document.createElement('p');
     p.className = 'md-p';
     var end = paragraphEndIndex(lines, start);
-    /* 逐行行内渲染；行间插入换行文本节点 */
+    /* inline-render line by line; insert a line-break text node between lines */
     for (var i = start; i < end; i++) {
       if (i > start) p.appendChild(document.createTextNode('\n'));
       renderInline(p, lines[i]);
@@ -155,10 +162,11 @@
   }
 
   /**
-   * 计算段落结束行下标（不含该行）：连续的“非空且不命中其它块级起点”行都属于该段落。
-   * @param {Array<string>} lines 全部行
-   * @param {number} start 段落起始行下标
-   * @returns {number} 段落之后的第一行下标
+   * Compute the paragraph end line index (exclusive): consecutive lines that are "non-blank and do not start another
+   * block" all belong to the paragraph.
+   * @param {Array<string>} lines all lines
+   * @param {number} start index of the paragraph's first line
+   * @returns {number} index of the first line after the paragraph
    */
   function paragraphEndIndex(lines, start) {
     var i = start;
@@ -171,11 +179,11 @@
     return i;
   }
 
-  /* ---------- 标题 / 分割线 / 代码块 / 引用块 ---------- */
+  /* ---------- Heading / horizontal rule / code block / blockquote ---------- */
 
   /**
-   * 判断某行是否为 ATX 标题（1~6 个 # + 至少一个空格/制表符）。
-   * @param {string} line 行文本
+   * Whether a line is an ATX heading (1~6 # followed by at least one space/tab).
+   * @param {string} line line text
    * @returns {boolean}
    */
   function isHeading(line) {
@@ -183,11 +191,12 @@
   }
 
   /**
-   * 渲染一个标题（h1~h6）并追加到 parent。标题做行内渲染（支持强调 / 行内代码）；
-   * 行尾的闭合 # 序列（如 `# 标题 #`，# 前须有空格）先剥除，避免误伤 C# 之类词尾。
-   * @param {Element} parent 块级容器
-   * @param {string} line 标题行文本
-   * @returns {HTMLElement} 标题元素（h1~h6）
+   * Render a heading (h1~h6) and append it to parent. Heading text is inline-rendered (emphasis / inline code are
+   * supported); a trailing closing # sequence (e.g. `# Title #`, with a space before the #) is stripped first so that
+   * things like `C#` are not damaged.
+   * @param {Element} parent block container
+   * @param {string} line heading line text
+   * @returns {HTMLElement} heading element (h1~h6)
    */
   function renderHeading(parent, line) {
     var m = line.match(RE_HEADING);
@@ -199,8 +208,8 @@
   }
 
   /**
-   * 判断某行是否为水平分割线（≥3 个同种 - / * / _，可含空格）。
-   * @param {string} line 行文本
+   * Whether a line is a horizontal rule (≥3 of the same - / * / _, spaces allowed).
+   * @param {string} line line text
    * @returns {boolean}
    */
   function isHr(line) {
@@ -208,9 +217,9 @@
   }
 
   /**
-   * 渲染一条水平分割线并追加到 parent。
-   * @param {Element} parent 块级容器
-   * @returns {HTMLHRElement} hr 元素
+   * Render a horizontal rule and append it to parent.
+   * @param {Element} parent block container
+   * @returns {HTMLHRElement} hr element
    */
   function renderHr(parent) {
     var hr = document.createElement('hr');
@@ -220,8 +229,8 @@
   }
 
   /**
-   * 判断某行是否为代码围栏起始行（≥3 个反引号或波浪号，后跟可选语言名）。
-   * @param {string} line 行文本
+   * Whether a line opens a code fence (≥3 backticks or tildes, followed by an optional language name).
+   * @param {string} line line text
    * @returns {boolean}
    */
   function isFenceOpen(line) {
@@ -229,14 +238,16 @@
   }
 
   /**
-   * 渲染一个围栏代码块并追加到 parent：内容行以 \n 连接后整体作为 <code> 的
-   * 文本节点写入，不做任何 Markdown 解析（块内加粗 / 换行等一律按原文显示）。
-   * 从下一行起扫描结束围栏（同字符、长度 ≥ 起始围栏、行余部仅空白）；
-   * 找不到（如流式中围栏尚未闭合）时以文本末尾为块尾。
-   * @param {Element} parent 块级容器
-   * @param {Array<string>} lines 全部行
-   * @param {number} start 起始围栏行下标
-   * @returns {{el: HTMLPreElement, end: number}} pre 元素与块之后的第一行下标（已跳过结束围栏；未闭合时为 lines.length）
+   * Render a fenced code block and append it to parent: content lines are joined with \n and written as a single
+   * text node of <code>, with no Markdown parsing at all (bold / line breaks etc. inside the block are shown
+   * verbatim).
+   * Scanning starts on the next line for the closing fence (same character, length ≥ opening fence, rest of the line
+   * whitespace only); if none is found (e.g. the fence is still open while streaming), the end of the text closes it.
+   * @param {Element} parent block container
+   * @param {Array<string>} lines all lines
+   * @param {number} start index of the opening fence line
+   * @returns {{el: HTMLPreElement, end: number}} the pre element and the index of the first line after the block
+   *   (closing fence already skipped; lines.length when unclosed)
    */
   function renderCodeBlock(parent, lines, start) {
     var fence = lines[start].match(RE_FENCE_OPEN)[1];
@@ -256,8 +267,8 @@
   }
 
   /**
-   * 判断某行是否为引用块行（至多 3 个前导空格 + `>`）。
-   * @param {string} line 行文本
+   * Whether a line belongs to a blockquote (at most 3 leading spaces + `>`).
+   * @param {string} line line text
    * @returns {boolean}
    */
   function isQuoteLine(line) {
@@ -265,11 +276,12 @@
   }
 
   /**
-   * 计算引用块结束行下标（不含该行）：连续的引用行与空行都属于该引用块
-   *（空行不结束引用；遇到第一个非空且不带 `>` 的行时结束；不支持惰性续行）。
-   * @param {Array<string>} lines 全部行
-   * @param {number} start 首个引用行下标
-   * @returns {number} 引用块之后的第一行下标
+   * Compute the blockquote end line index (exclusive): consecutive quote lines and blank lines all belong to the
+   * blockquote (a blank line does not end the quote; the first non-blank line without `>` ends it; lazy continuation
+   * is unsupported).
+   * @param {Array<string>} lines all lines
+   * @param {number} start index of the first quote line
+   * @returns {number} index of the first line after the blockquote
    */
   function quoteEndIndex(lines, start) {
     var i = start;
@@ -278,14 +290,14 @@
   }
 
   /**
-   * 渲染一个引用块并追加到 parent：逐行剥掉一层 `>` 前缀（含其后的单个空格），
-   * 再对剥出的内层行递归做块级解析（段落 / 列表 / 表格 / 标题 / 分割线 /
-   * 代码块 / 嵌套引用均可）。
-   * @param {Element} parent 块级容器
-   * @param {Array<string>} lines 全部行
-   * @param {number} start 首个引用行下标
-   * @param {number} end 引用块结束行下标（不含，由 quoteEndIndex 预先算出）
-   * @returns {HTMLBlockquoteElement} 引用块元素
+   * Render a blockquote and append it to parent: strip one level of `>` prefix from every line (including the single
+   * space after it), then recursively block-parse the stripped inner lines (paragraphs / lists / tables / headings /
+   * horizontal rules / code blocks / nested quotes are all fine).
+   * @param {Element} parent block container
+   * @param {Array<string>} lines all lines
+   * @param {number} start index of the first quote line
+   * @param {number} end blockquote end line index (exclusive; precomputed by quoteEndIndex)
+   * @returns {HTMLBlockquoteElement} blockquote element
    */
   function renderBlockquote(parent, lines, start, end) {
     var inner = [];
@@ -299,13 +311,14 @@
     return q;
   }
 
-  /* ---------- 表格（GFM 管道表） ---------- */
+  /* ---------- Tables (GFM pipe tables) ---------- */
 
   /**
-   * 判断 i 行是否为表格起点：i 行含 `|`，且 i+1 行为合法分隔行。
-   * 要求分隔行至少含一个 `|`，以规避把普通 “---” 水平分割线误判成单列表格。
-   * @param {Array<string>} lines 全部行
-   * @param {number} i 待判定行下标
+   * Whether line i starts a table: line i contains `|` and line i+1 is a valid separator row.
+   * The separator row must contain at least one `|`, so that an ordinary "---" horizontal rule is not mistaken for a
+   * single-column table.
+   * @param {Array<string>} lines all lines
+   * @param {number} i index of the line to check
    * @returns {boolean}
    */
   function isTableStart(lines, i) {
@@ -316,8 +329,9 @@
   }
 
   /**
-   * 判断某行是否为 GFM 表格分隔行：至少一个 `|`，且切分出的每个非空单元格都形如 `:?-+:?`。
-   * @param {string} line 待判定行
+   * Whether a line is a GFM table separator row: at least one `|`, and every non-empty cell produced by splitting
+   * matches `:?-+:?`.
+   * @param {string} line line to check
    * @returns {boolean}
    */
   function isTableSeparator(line) {
@@ -331,10 +345,10 @@
   }
 
   /**
-   * 切分表格行为单元格数组：去掉成对的首尾 `|` 后按 `|` 切分并 trim 每个单元格。
-   * 单元格内的转义管道 `\|` 不解析（v1 限制）。
-   * @param {string} line 表格行
-   * @returns {Array<string>} 单元格文本（已 trim）
+   * Split a table row into an array of cells: drop a paired leading/trailing `|`, split on `|` and trim each cell.
+   * Escaped pipes `\|` inside cells are not interpreted (v1 limitation).
+   * @param {string} line table row
+   * @returns {Array<string>} cell texts (trimmed)
    */
   function splitTableRow(line) {
     var s = line.trim();
@@ -349,9 +363,9 @@
   }
 
   /**
-   * 根据分隔行单元格文本推导该列对齐方式的 CSS 后缀。
-   * @param {string} sep 分隔行单元格文本（如 `:---` / `:--:` / `---:` / `---`）
-   * @returns {string} ''（左对齐，默认）| 'center' | 'right'
+   * Derive the CSS suffix for a column's alignment from the separator cell text.
+   * @param {string} sep separator cell text (e.g. `:---` / `:--:` / `---:` / `---`)
+   * @returns {string} '' (left-aligned, the default) | 'center' | 'right'
    */
   function alignSuffix(sep) {
     var left = sep.charAt(0) === ':';
@@ -362,12 +376,12 @@
   }
 
   /**
-   * 渲染一个表格并追加到 parent。列数取表头与所有数据行单元格数的最大值，
-   * 不足补空单元格、超出截断，保证各行列数一致。
-   * @param {Element} parent 块级容器
-   * @param {Array<string>} lines 全部行
-   * @param {number} start 表头行下标
-   * @returns {HTMLDivElement} 表格包裹容器（.md-table-wrap，可横向滚动）
+   * Render a table and append it to parent. The column count is the maximum cell count across the header and all data
+   * rows; short rows are padded with empty cells and long rows truncated, so every row has the same length.
+   * @param {Element} parent block container
+   * @param {Array<string>} lines all lines
+   * @param {number} start index of the header row
+   * @returns {HTMLDivElement} table wrapper (.md-table-wrap, horizontally scrollable)
    */
   function renderTable(parent, lines, start) {
     var headerCells = splitTableRow(lines[start]);
@@ -375,7 +389,7 @@
     var aligns = [];
     for (var s = 0; s < sepCells.length; s++) aligns.push(alignSuffix(sepCells[s]));
 
-    /* 收集数据行并确定列数（取最大列数，行末补空） */
+    /* collect data rows and determine the column count (take the maximum, pad the end of shorter rows) */
     var end = tableEndIndex(lines, start);
     var rows = [];
     var cols = headerCells.length;
@@ -420,10 +434,11 @@
   }
 
   /**
-   * 计算表格结束行下标（不含该行）：从表头起，连续含 `|` 的行都属于该表格。
-   * @param {Array<string>} lines 全部行
-   * @param {number} start 表头行下标
-   * @returns {number} 表格之后的第一行下标
+   * Compute the table end line index (exclusive): starting from the header, consecutive lines containing `|` belong to
+   * the table.
+   * @param {Array<string>} lines all lines
+   * @param {number} start index of the header row
+   * @returns {number} index of the first line after the table
    */
   function tableEndIndex(lines, start) {
     var i = start + 2;
@@ -431,11 +446,12 @@
     return i;
   }
 
-  /* ---------- 列表 ---------- */
+  /* ---------- Lists ---------- */
 
   /**
-   * 判断某行是否为列表项（无序 - / * / + 或有序 数字+点/括号，后须跟至少一个空白）。
-   * @param {string} line 待判定行
+   * Whether a line is a list item (unordered - / * / +, or ordered number+dot/paren, followed by at least one
+   * whitespace).
+   * @param {string} line line to check
    * @returns {boolean}
    */
   function isListLine(line) {
@@ -443,9 +459,9 @@
   }
 
   /**
-   * 统计行首空白宽度（制表符按 2 计），用于层级判定。
-   * @param {string} line 行文本
-   * @returns {number} 行首空白宽度（单位：空格）
+   * Measure the leading whitespace width of a line (a tab counts as 2), used for level detection.
+   * @param {string} line line text
+   * @returns {number} leading whitespace width (in spaces)
    */
   function leadingWidth(line) {
     var w = 0;
@@ -459,23 +475,25 @@
   }
 
   /**
-   * 由缩进宽度计算列表层级（每 2 个空格为一级）。
-   * @param {number} width 行首空白宽度
-   * @returns {number} 层级（0 基）
+   * Compute the list level from the indent width (every 2 spaces are one level).
+   * @param {number} width leading whitespace width
+   * @returns {number} level (0-based)
    */
   function levelOf(width) {
     return Math.floor(width / 2);
   }
 
   /**
-   * 渲染一个列表块（含嵌套）并追加到 parent。
-   * 用“栈”维护各层级的 <ul>/<ol> 与最近一个 <li>：
-   * 缩进更深则在其父 <li> 内新建子列表；缩进更浅则回到上层；同级追加新 <li>。
-   * 非列表项且缩进更深于最近项的续行并入该项内容；空行或缩进不足的续行结束列表。
-   * @param {Element} parent 块级容器
-   * @param {Array<string>} lines 全部行
-   * @param {number} start 首个列表项行下标
-   * @returns {{root: HTMLUListElement|HTMLOListElement, end: number}} 根列表元素与结束行下标（不含）
+   * Render a list block (including nesting) and append it to parent.
+   * A "stack" keeps the <ul>/<ol> of each level and the most recent <li>: deeper indentation creates a child list
+   * inside the parent <li>; shallower indentation returns to an outer level; the same level appends a new <li>.
+   * A continuation line that is not a list item and is indented deeper than the last item is merged into that item's
+   * content; a blank line or a continuation line with insufficient indent ends the list.
+   * @param {Element} parent block container
+   * @param {Array<string>} lines all lines
+   * @param {number} start index of the first list item line
+   * @returns {{root: HTMLUListElement|HTMLOListElement, end: number}} the root list element and the end line index
+   *   (exclusive)
    */
   function renderList(parent, lines, start) {
     var first = lines[start].match(RE_LIST_ITEM);
@@ -485,7 +503,7 @@
     if (firstOrdered) root.start = parseInt(first[2], 10) || 1;
     parent.appendChild(root);
 
-    /* 栈元素：{ level, listEl, lastLi, indent }，indent 为最近项的行首空白宽度 */
+    /* stack entries: { level, listEl, lastLi, indent }, where indent is the leading whitespace width of the latest item */
     var stack = [{
       level: levelOf(leadingWidth(first[1])),
       listEl: root,
@@ -503,12 +521,12 @@
         var ordered = /^\d/.test(m[2]);
         var top = stack[stack.length - 1];
 
-        /* 缩进更浅：回到上层（至少保留根层） */
+        /* shallower indent: go back to an outer level (keep at least the root level) */
         while (stack.length > 1 && level < top.level) {
           stack.pop();
           top = stack[stack.length - 1];
         }
-        /* 缩进更深：逐层新建子列表并挂在父项内（层级跳跃时补空中间层） */
+        /* deeper indent: create child lists level by level under the parent item (fill empty intermediate levels on level jumps) */
         while (level > top.level) {
           var sub = document.createElement(ordered ? 'ol' : 'ul');
           sub.className = 'md-list';
@@ -517,7 +535,7 @@
           stack.push({ level: level, listEl: sub, lastLi: null, indent: indent });
           top = stack[stack.length - 1];
         }
-        /* 同级：追加新 <li> 并做行内渲染 */
+        /* same level: append a new <li> and inline-render it */
         var li = document.createElement('li');
         li.className = 'md-li';
         renderInline(li, m[3]);
@@ -525,9 +543,9 @@
         top.lastLi = li;
         top.indent = indent;
       } else if (isBlank(line)) {
-        break; /* 空行结束列表（v1：松散列表不支持跨空行） */
+        break; /* a blank line ends the list (v1: loose lists do not span blank lines) */
       } else {
-        /* 续行：缩进更深于最近项 → 并入该项；否则列表结束（该行留给上层按新块处理） */
+        /* continuation line: indented deeper than the latest item → merge into it; otherwise the list ends (the line is left to the outer level as a new block) */
         var top2 = stack[stack.length - 1];
         if (top2.lastLi && leadingWidth(line) > top2.indent) {
           top2.lastLi.appendChild(document.createTextNode('\n'));
@@ -541,16 +559,16 @@
     return { root: root, end: i };
   }
 
-  /* ---------- 行内解析 ---------- */
+  /* ---------- Inline parsing ---------- */
 
   /**
-   * 行内解析：从左到右扫描，每一步取“最早出现”的 行内代码 或 强调标记，
-   * 先渲染其前缀文本，再渲染该记号，最后继续渲染剩余部分；两者都找不到时
-   * 剩余部分整段按纯文本追加。
-   * 行内代码内容作为纯文本写入（内部不再解析任何 Markdown）；
-   * 强调标记内容递归做行内解析（支持内部再出现行内代码 / 其它强调）。
-   * @param {Element} parent 目标元素
-   * @param {string} text 行内文本
+   * Inline parsing: scan left to right; at each step take the earliest inline code or emphasis marker, render its
+   * prefix text, render the marker, then continue with the remaining text; when neither is found, append the whole
+   * remainder as plain text.
+   * Inline code content is written as plain text (nothing inside is parsed as Markdown);
+   * emphasis content is recursively inline-parsed (inline code / other emphasis may appear inside).
+   * @param {Element} parent target element
+   * @param {string} text inline text
    * @returns {void}
    */
   function renderInline(parent, text) {
@@ -558,7 +576,7 @@
     while (idx < text.length) {
       var code = findCodeSpan(text, idx);
       var em = findEmphasis(text, idx);
-      /* 取位置更靠前者；反引号与强调定界符字符集互斥，同位置不会发生 */
+      /* take whichever comes first; backticks and emphasis delimiters are mutually exclusive characters, so they never share a position */
       var isCode = code && (!em || code.index < em.index);
       if (!code && !em) {
         appendText(parent, text.slice(idx));
@@ -582,14 +600,15 @@
   }
 
   /**
-   * 从 from 起查找最早的行内代码：一段 N 个反引号（开定界符）之后，
-   * 第一个恰好 N 个反引号的段（闭定界符），其间内容非空即为代码内容；
-   * 中间长度不同（更短或更长）的反引号段不作为闭定界符（支持双反引号内嵌单反引号）。
-   * 找不到匹配的闭定界符时返回 null（反引号按字面文本显示）。
-   * @param {string} text 全文
-   * @param {number} from 起始扫描下标
+   * Find the earliest inline code starting from `from`: after a run of N backticks (opening delimiter), the first run
+   * of exactly N backticks (closing delimiter), with the non-empty text in between as the code content; runs of a
+   * different length (shorter or longer) do not close it (so double backticks may contain a single backtick).
+   * Returns null when no matching closing delimiter is found (the backticks are then shown literally).
+   * @param {string} text full text
+   * @param {number} from index to start scanning from
    * @returns {{index:number, end:number, content:string}|null}
-   *   index=开定界符下标，end=闭定界符之后的第一下标（供游标推进），content=代码内容
+   *   index=opening delimiter index, end=first index after the closing delimiter (for advancing the cursor),
+   *   content=code content
    */
   function findCodeSpan(text, from) {
     var i = text.indexOf('`', from);
@@ -613,15 +632,16 @@
   }
 
   /**
-   * 在 from 及之后查找“最早、且能成功闭合”的强调标记：跨所有标记类型比较开标记位置，
-   * 同位置时优先更长的标记（如 ** 先于 *）。对每个候选标记：
-   * 开标记须满足（boundary 时）前为词边界、后非空白；闭标记取该开标记之后第一个
-   * 满足条件者：内容非空、不以空白开头/结尾，且（boundary 时）后为词边界；
-   * `*` 的闭标记后不能再跟 `*`（避免吃掉 ** 的起始）。
-   * @param {string} text 全文
-   * @param {number} from 起始扫描下标
+   * Find the earliest emphasis marker at or after `from` that also closes successfully: opening positions are
+   * compared across all marker types, and at the same position the longer mark wins (e.g. ** before *). For each
+   * candidate mark: the opening mark must (when boundary) be preceded by a word boundary and followed by a non-space;
+   * the closing mark is the first one after that opening mark that satisfies: non-empty content, content that neither
+   * starts nor ends with whitespace, and (when boundary) a following word boundary; a closing `*` may not be followed
+   * by another `*` (so the start of ** is not swallowed).
+   * @param {string} text full text
+   * @param {number} from index to start scanning from
    * @returns {{index:number, close:number, mark:string, tag:string}|null}
-   *   index=开标记下标，close=闭标记下标；找不到返回 null
+   *   index=opening mark index, close=closing mark index; null when not found
    */
   function findEmphasis(text, from) {
     var best = null;
@@ -630,7 +650,7 @@
       var mark = mk.mark;
       var i = text.indexOf(mark, from);
       while (i !== -1) {
-        if (best && i >= best.index) break; /* 后续开标记不可能更早；同位置更长标记已优先 */
+        if (best && i >= best.index) break; /* later opening marks cannot be earlier; a longer mark at the same position already won */
         var prevOk = !mk.boundary || i === 0 || !RE_WORD.test(text.charAt(i - 1));
         var afterOpen = text.charAt(i + mark.length);
         var openOk = afterOpen !== '' && !RE_SPACE.test(afterOpen);
@@ -645,10 +665,10 @@
               var afterClose = text.charAt(c + mark.length);
               var closeOk = true;
               if (mk.boundary) closeOk = afterClose === '' || !RE_WORD.test(afterClose);
-              else if (mark === '*' && afterClose === '*') closeOk = false; /* 避免吃掉 ** 的起始 */
+              else if (mark === '*' && afterClose === '*') closeOk = false; /* avoid swallowing the start of ** */
               if (closeOk) {
                 best = { index: i, close: c, mark: mark, tag: mk.tag };
-                break; /* 该开标记下的最早有效闭标记 */
+                break; /* the earliest valid closing mark for this opening mark */
               }
             }
             c = text.indexOf(mark, c + 1);
@@ -660,11 +680,11 @@
     return best;
   }
 
-  /* ---------- 工具 ---------- */
+  /* ---------- Utilities ---------- */
 
   /**
-   * 判断行是否为空行（仅含空白）。
-   * @param {string} line 行文本
+   * Whether a line is blank (whitespace only).
+   * @param {string} line line text
    * @returns {boolean}
    */
   function isBlank(line) {
@@ -672,9 +692,9 @@
   }
 
   /**
-   * 追加非空文本节点（空字符串跳过，避免产生无用的空节点）。
-   * @param {Element} parent 目标元素
-   * @param {string} text 文本
+   * Append a non-empty text node (empty strings are skipped so no useless empty nodes are created).
+   * @param {Element} parent target element
+   * @param {string} text text
    * @returns {void}
    */
   function appendText(parent, text) {
@@ -683,10 +703,11 @@
   }
 
   /**
-   * 在块级元素末尾追加闪烁光标：沿 lastChild 链下沉到最深的叶子节点再 append，
-   * 使光标紧贴最后一段可见内容（流式体验）。
-   * hr 为无内容元素、无处安放光标；末块为分割线时跳过（下一块渲染后光标自然恢复）。
-   * @param {Element} block 块级元素（段落 / 标题 / 列表 / 表格 / 代码块 / 引用块等）
+   * Append the blinking cursor at the end of a block element: descend along the lastChild chain to the deepest leaf
+   * node and append there, keeping the cursor right after the last visible piece of content (streaming experience).
+   * hr has no content and no place for the cursor; when the last block is a horizontal rule it is skipped (the cursor
+   * naturally returns once the next block is rendered).
+   * @param {Element} block block element (paragraph / heading / list / table / code block / blockquote etc.)
    * @returns {void}
    */
   function appendCursor(block) {

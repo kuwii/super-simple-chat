@@ -1,88 +1,94 @@
 # AGENTS.md
 
-## 项目简介
+## Project overview
 
-超轻量级纯静态聊天工具（无构建、无依赖、无后端），与任意 OpenAI 兼容 LLM API 通信，数据全部保存在浏览器本地存储。详见 [README.md](README.md)。
+An ultra-lightweight pure-static chat tool (no build step, no dependencies, no backend) that talks to any OpenAI-compatible LLM API and keeps all data in browser local storage. See [README.md](README.md) for details.
 
-代码集中在 `app/` 目录，按 `i18n.js`（界面文案中英双语常量与语言状态）→ `crypto.js`（Web Crypto 加密封装，零依赖）→ `store.js`（IndexedDB 持久化，含会话加密层：逐条 AES-GCM 封套 + 内存密钥）→ `transfer.js`（会话导入导出：JSON 文件格式打包/解析、临时 ID 解耦与加密包解密校验，零依赖）→ `api.js`（请求与 SSE 解析）→ `markdown.js`（轻量 Markdown 渲染器，零依赖）→ `ui.js`（DOM 渲染与事件，含锁屏面板、加密与导入密码弹窗）→ `app.js`（内存状态与程序入口，含加密状态流转与导入导出编排）顺序加载，统一挂在 `window.SSC` 命名空间下（普通 `<script>`，非 ES module）。界面文字一律经 `SSC.I18n` 取当前语言文案（约定见 `i18n.js` 头部注释），其它模块不得硬编码自然语言文本。
+The code lives under `app/` and loads in this order, all attached to the `window.SSC` namespace (plain `<script>`, not ES modules): `i18n.js` (bilingual English/Chinese UI string constants and language state) → `crypto.js` (Web Crypto encryption wrapper, zero dependencies) → `store.js` (IndexedDB persistence, including the session encryption layer: per-record AES-GCM envelopes + in-memory keys) → `transfer.js` (session import/export: JSON file format packaging/parsing, temporary ID decoupling and encrypted-bundle decryption checks, zero dependencies) → `api.js` (requests and SSE parsing) → `markdown.js` (lightweight Markdown renderer, zero dependencies) → `ui.js` (DOM rendering and events, including the lock screen panel and the encryption/import password modals) → `app.js` (in-memory state and program entry, including encryption state transitions and import/export orchestration). All UI text must be obtained from `SSC.I18n` in the current language (conventions in the header comment of `i18n.js`); other modules must not hardcode natural-language text.
 
-`dev/mock-llm/` 是仅供本地端到端测试的零依赖 Node mock OpenAI 兼容 LLM API（仅用 Node 内置模块，用法见 `dev/mock-llm/README.md`），不参与 `app/` 静态产物与部署流程；`dev/cache-bust.sh` 为构建用的 cache-bust 脚本。
+`dev/mock-llm/` is a zero-dependency Node mock OpenAI-compatible LLM API intended only for local end-to-end testing (Node built-in modules only; usage in `dev/mock-llm/README.md`), and is not part of the `app/` static output or the deployment flow; `dev/cache-bust.sh` is the cache-bust script used by the build.
 
-## 目录结构约定（必须遵守）
+## Directory structure conventions (mandatory)
 
-`app/` 内部按职责分层，禁止把所有文件堆在 `app/` 根目录：
+`app/` is layered by responsibility; do not pile all files into the `app/` root:
 
-| 目录 | 内容 | 说明 |
+| Directory | Contents | Notes |
 | --- | --- | --- |
-| `app/`（根） | 仅 `index.html` | 入口页面；所有功能逻辑、样式、资源都不得散落在根目录 |
-| `app/scripts/` | 全部 `.js` 文件 | 页面所有功能逻辑（含 `i18n.js` / `store.js` / `api.js` / `ui.js` / `app.js`）一律写在这里 |
-| `app/styles/` | 全部 `.css` 文件 | 页面所有样式、风格等非功能逻辑一律写在这里 |
-| `app/resources/` | 其余非 HTML 资源（图片、图标等） | 如 `github-black.svg` / `github-white.svg` |
+| `app/` (root) | `index.html` only | Entry page; no functional logic, styles or resources may be scattered in the root |
+| `app/scripts/` | All `.js` files | All page logic (including `i18n.js` / `store.js` / `api.js` / `ui.js` / `app.js`) goes here |
+| `app/styles/` | All `.css` files | All styles and other non-functional presentation goes here |
+| `app/resources/` | All other non-HTML resources (images, icons etc.) | e.g. `github-black.svg` / `github-white.svg` |
 
-### 规则
+### Rules
 
-- **新增文件**：`.js` → `app/scripts/`，`.css` → `app/styles/`，图片等其它非 HTML 资源 → `app/resources/`；`app/` 根目录只保留 `index.html`。
-- **引用路径**：`index.html` 中引用脚本用 `scripts/xxx.js`、样式用 `styles/xxx.css`；`resources/` 下的资源由 JS/HTML 用相对路径 `resources/xxx` 引用（如 `ui.js` 中的 `resources/github-black.svg`）。移动或新增文件后必须同步更新所有引用位置。
-- **构建脚本**：`.github/workflows/deploy.yml` 的 cache-bust 步骤会遍历 `app/styles` 与 `app/scripts` 两个目录下的全部文件，逐文件计算哈希并按文件名替换 HTML 中对应的 `?v=__CACHE_BUST__` 引用（新增文件后无需改动构建脚本）；调整目录结构或 HTML 引用格式时务必同步修改，否则部署会取不到文件。
+- **New files**: `.js` → `app/scripts/`, `.css` → `app/styles/`, images and other non-HTML resources → `app/resources/`; only `index.html` stays in the `app/` root.
+- **Reference paths**: in `index.html`, scripts are referenced as `scripts/xxx.js` and styles as `styles/xxx.css`; resources under `resources/` are referenced by JS/HTML with the relative path `resources/xxx` (e.g. `resources/github-black.svg` in `ui.js`). After moving or adding files you must update every reference.
+- **Build script**: the cache-bust step in `.github/workflows/deploy.yml` walks every file in `app/styles` and `app/scripts`, computes a per-file hash and replaces the matching `?v=__CACHE_BUST__` reference in the HTML by file name (no build-script change is needed for new files); whenever the directory layout or the HTML reference format changes, update it accordingly, otherwise the deployment cannot fetch the files.
 
-## README 维护约定（必须遵守）
+## README maintenance conventions (mandatory)
 
-README 按语言分版本维护：`README.md`（英文）与 `README.zh_CN.md`（中文），各版本内容一致、仅语言不同。
+READMEs are maintained per language: `README.md` (English) and `README.zh_CN.md` (Chinese). Every version must have identical content, differing only in language.
 
-- **同步更新**：更新 README 时必须同时更新**所有**语言版本——任何章节、特性、用法的新增/修改/删除都要落到每一个版本上，不得只改其中一个；两版本出现内容漂移视为缺陷。
-- **语言切换按钮组**：每个版本开头第一行为文字模拟的按钮组 `[ English | 中文 ]`（整行用方括号包裹）：本语言对应的单词为纯文字，其余语言的单词为指向对应版本文件的 Markdown 链接（如英文版中 `中文` 链接到 `README.zh_CN.md`）。新增语言版本时，所有版本的按钮组都要同步扩展。
+- **Keep in sync**: when updating a README you must update **every** language version — any added/changed/removed section, feature or usage note must land in all of them; changing only one is not allowed. Content drift between versions counts as a defect.
+- **Language switch button group**: the first line of every version is a text-simulated button group `[ English | 中文 ]` (the whole line wrapped in square brackets): the word for the current language is plain text, the other language's word is a Markdown link to that version's file (e.g. in the English version `中文` links to `README.zh_CN.md`). When adding a language version, extend the button group in every version accordingly.
 
-## Git 提交约定（必须遵守）
+## Language conventions for comments and documentation (mandatory)
 
-- **commit message 用英文编写**：标题与正文（body）均使用英文，遵循惯用的 conventional 风格（如 `feat:` / `fix:` / `docs:` / `chore:` 前缀，标题一行简述）。
+- **Default to English**: code comments and documentation (READMEs, module headers, design notes, JSDoc blocks) are written in English by default.
+- **Bilingual versions stay in sync**: when a document is maintained in several languages (e.g. the READMEs), every language version must be updated together and must not drift in content; only genuinely localized content (e.g. the Chinese strings in the app UI / `i18n.js`) stays as designed.
 
-## 本地 E2E 测试约定（必须遵守）
+## Git commit conventions (mandatory)
 
-- **端口冲突检查**：本地 E2E 测试时，本地可能已经在默认端口上启动了服务。启动测试用的本地服务前必须先检查目标端口是否已被占用（如用 `ss -ltnp` / `lsof -i :<port>` 等查看）；若默认端口已被占用，应显式指定一个其他未占用的端口进行测试，避免测试误连到已存在的服务而测错对象。
-- **以 mock-llm 作为 LLM API 后端**：做端到端测试时，一律使用 `dev/mock-llm/` 的 mock OpenAI 兼容 LLM API（零依赖，用法见 `dev/mock-llm/README.md`）作为 LLM API 后端——不得调用真实 LLM API（消耗 token 额度），也不得指向任何可能泄露对话数据的外部地址；除非用户显式说明允许使用真实 API。若不使用真实 LLM API 就无法完成测试任务（例如需要验证真实模型输出下的行为），应先停下来告知用户原因，获得用户明确同意后方可继续。
+- **Write commit messages in English**: both subject and body use English, following the conventional style (e.g. the `feat:` / `fix:` / `docs:` / `chore:` prefixes, one-line subject).
 
-## 注释标准（必须遵守）
+## Local E2E testing conventions (mandatory)
 
-JavaScript 无类型系统，可读性较差，长期维护容易"看不懂代码"。因此本项目所有 JS 代码**每个函数都必须带标准注释**，说明参数（含义与类型）、返回值（含义与类型）。
+- **Check for port conflicts**: during local E2E testing a service may already be running on the default port. Before starting a local service for testing you must check whether the target port is already in use (e.g. with `ss -ltnp` / `lsof -i :<port>`); if the default port is taken, explicitly pick another free port for the test, so the test does not accidentally connect to an existing service and test the wrong thing.
+- **Use mock-llm as the LLM API backend**: for end-to-end testing, always use the mock OpenAI-compatible LLM API in `dev/mock-llm/` (zero dependencies; usage in `dev/mock-llm/README.md`) as the LLM API backend — never call a real LLM API (it burns token quota) and never point at any external address that could leak conversation data; unless the user explicitly allows using a real API. If the task cannot be completed without a real LLM API (e.g. when the behavior under a real model's output must be verified), stop first, explain why to the user and continue only after explicit consent.
 
-### 格式
+## Comment standard (mandatory)
 
-使用 JSDoc 块注释（`/** ... */`），紧贴函数定义上方，包含：
+JavaScript has no type system and is hard to read, which makes long-term maintenance prone to "not understanding the code". Therefore **every function** in this project's JS code must carry a standard comment describing its parameters (meaning and type) and return value (meaning and type).
 
-1. **功能描述**：一句话说清"做什么"；非显而易见的行为（副作用、边界条件、提前返回条件、幂等性、节流、fire-and-forget 等）补充说明。
-2. **@param**：每个参数一条，格式 `@param {类型} 参数名 说明`。对象/数组参数用内联结构标注，例如：
+### Format
+
+Use JSDoc block comments (`/** ... */`) directly above the function definition, containing:
+
+1. **Description**: one sentence stating what it does; add notes for non-obvious behavior (side effects, boundary conditions, early returns, idempotency, throttling, fire-and-forget etc.).
+2. **@param**: one line per parameter in the form `@param {type} name description`. Annotate object/array parameters inline, e.g.:
    - `{object} config { endpoint: string, model: string, apiKey: string }`
    - `{Array<{role: string, content: string}>} messages`
    - `{function(string): void} onToken`
-3. **@returns**：必写，含类型与说明。无返回值写 `{void}`；异步写 `Promise<...>`；联合类型写 `{string|null}` 并说明各分支含义。
-4. **@throws**：会主动 `throw` 的函数必须注明触发条件。
+3. **@returns**: always present, with type and description. Use `{void}` when there is no return value; `Promise<...>` for async; union types such as `{string|null}` with each branch explained.
+4. **@throws**: required for functions that throw deliberately, stating the trigger condition.
 
-示例：
+Example:
 
 ```js
 /**
- * 构造覆盖某会话全部记录的复合主键范围。
- * @param {string} sessionId 会话 id
- * @returns {IDBKeyRange} 复合主键范围
+ * Build a composite primary key range covering every record of a session.
+ * @param {string} sessionId session id
+ * @returns {IDBKeyRange} composite key range
  */
 function sessionRange(sessionId) { ... }
 
 /**
- * 定稿：把完整助手消息写入 messages、删除 checkpoint、更新会话（单事务，fire-and-forget）。
- * @param {string|null} errText 错误描述；null 表示正常完成
- * @returns {void} 无进行中流时直接返回
+ * Finalize: write the complete assistant message into messages, delete the checkpoint and update the session (single
+ * transaction, fire-and-forget).
+ * @param {string|null} errText error description; null means a normal completion
+ * @returns {void} returns immediately when there is no in-flight stream
  */
 function finalizeStream(errText) { ... }
 ```
 
-### 规则
+### Rules
 
-- **新增函数**：必须带上述标准注释，不允许裸函数。
-- **修改函数**：改签名（增删参数、类型变化）或改行为（返回值语义、副作用、边界条件）时，必须同步更新对应注释。
-- **回调 / 闭包**：
-  - 有参数或返回值且语义不自明 → 用完整 JSDoc（如返回给外部使用的句柄方法、传给其它模块的回调）。
-  - 一行且语义自明（如 `resolve(req.result)`、空 `then` 回调）→ 可省略，必要时加简短行注释。
-  - 事件处理器回调 → 一行简短注释说明触发场景（如 `/* Enter 发送（Shift+Enter 换行） */`）。
-  - 含非自明逻辑的迭代回调（forEach / map / filter）→ 至少一行注释说明每次迭代做什么。
-- **注释语言**：中文（与现有代码一致）；JSDoc 类型标注用英文。
-- **注释与代码同步维护**：过期的注释比没有注释更危险，修改代码后请复查其注释是否仍然准确。
+- **New functions**: must carry the standard comment above; bare functions are not allowed.
+- **Modified functions**: when the signature changes (parameters added/removed, types changed) or the behavior changes (return value semantics, side effects, boundary conditions), update the corresponding comment at the same time.
+- **Callbacks / closures**:
+  - With parameters or a return value and non-obvious semantics → use full JSDoc (e.g. handle methods exposed to other modules, callbacks passed to other modules).
+  - One line and self-explanatory (e.g. `resolve(req.result)`, an empty `then` callback) → may be omitted, with a short line comment when necessary.
+  - Event handler callbacks → one short line comment describing the trigger scenario (e.g. `/* Enter sends (Shift+Enter inserts a newline) */`).
+  - Iteration callbacks with non-obvious logic (forEach / map / filter) → at least one line explaining what each iteration does.
+- **Comment language**: English (see "Language conventions for comments and documentation"); JSDoc type annotations use English.
+- **Keep comments in sync with the code**: outdated comments are more dangerous than none; after changing code, re-check whether its comments are still accurate.
