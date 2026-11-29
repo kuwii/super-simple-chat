@@ -300,6 +300,7 @@
    * 渲染侧边栏会话列表（标题缺省显示「新会话」；加密会话已解锁时显示解密后的标题，
    * 锁定（未解锁）时显示暗号或缺省「已加密会话」；
    * 每行含锁图标（未加密=可加密 / 加密未解锁=待解锁 / 已解锁=可管理）与「...」操作按钮；点击行切换）。
+   * 已解锁的加密会话整行（标题 + 锁图标）以蓝色高亮，提示其处于解密状态。
    * 渲染会重建全部行，若操作菜单正打开则先关闭。
    * @param {Array<object>} sessions 会话数组 { id, title, encrypted, encCode, ... }
    * @param {string|null} activeId 当前活动会话 id（加 active 样式）
@@ -312,10 +313,10 @@
     sessionListEl.innerHTML = '';
     /* 每个会话渲染一行（锁图标 + 标题 + 「...」操作按钮，点击行切换） */
     sessions.forEach(function (s) {
-      var item = make('div', 'session-item' + (s.id === activeId ? ' active' : ''));
+      var unlocked = s.encrypted && unlockedSet.has(s.id);
+      var item = make('div', 'session-item' + (s.id === activeId ? ' active' : '') + (unlocked ? ' unlocked' : ''));
 
       /* 锁图标：三态（未加密=可加密 / 加密未解锁 / 已解锁可管理），文案随之不同 */
-      var unlocked = s.encrypted && unlockedSet.has(s.id);
       var lock = make('button', 'session-lock' + (s.encrypted ? (unlocked ? ' unlocked' : ' locked') : ''));
       lock.type = 'button';
       SSC.I18n.bind(lock, !s.encrypted ? 'lockIconEncrypt'

@@ -15,6 +15,7 @@
   --ssc-text-label: #444;
   --ssc-text-muted: #6b6b6b;
   --ssc-session-text: #3a3a3a;
+  --ssc-session-unlocked-text: #1d4fd8; /* 已解锁会话高亮：深蓝色（亮色模式） */
   --ssc-text-faint: #8a8a8a;
   --ssc-text-weaker: #9a9a9a;
   --ssc-text-faintest: #b5b5b5;
@@ -62,6 +63,7 @@ html[data-theme="dark"] {
   --ssc-text-label: #c2c2c9;
   --ssc-text-muted: #a0a0a8;
   --ssc-session-text: #cfcfd6;
+  --ssc-session-unlocked-text: #6aa9ff; /* 已解锁会话高亮：亮蓝色（暗色模式） */
   --ssc-text-faint: #8b8b93;
   --ssc-text-weaker: #8b8b93;
   --ssc-text-faintest: #6a6a72;
@@ -1455,7 +1457,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   opacity: 0;
 }
 
-.session-item:hover .session-lock:not(.locked) {
+.session-item:hover .session-lock:not(.locked):not(.unlocked) {
   opacity: 0.6;
 }
 
@@ -1470,10 +1472,21 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   color: var(--ssc-accent);
 }
 
-/* 已解锁：开锁图标（表示加密会话当前已解锁、可管理） */
+/* 已解锁：开锁图标常显 + 蓝色高亮（表示加密会话当前已解锁、可管理，与标题高亮同色） */
 .session-lock.unlocked {
   -webkit-mask-image: url(../resources/lock-open.svg);
   mask-image: url(../resources/lock-open.svg);
+  opacity: 1;
+  color: var(--ssc-session-unlocked-text);
+}
+
+.session-lock.unlocked:hover {
+  color: var(--ssc-session-unlocked-text);
+}
+
+/* 已解锁加密会话：标题以高对比度蓝色高亮，向用户强调该会话当前处于解密状态 */
+.session-item.unlocked .session-title {
+  color: var(--ssc-session-unlocked-text);
 }
 
 /* 锁屏面板：活动会话加密而未解锁时替代消息区 + 输入区（垂直居中） */
