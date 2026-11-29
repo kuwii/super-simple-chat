@@ -118,6 +118,10 @@ The service binds to `127.0.0.1` (loopback only). Manage it with `systemctl stat
 
 - Accounts / login / backend services
 
+## Development
+
+A zero-dependency mock OpenAI-compatible LLM API ships under `dev/mock-llm/` for end-to-end testing the UI without a real LLM backend; see [dev/mock-llm/README.md](dev/mock-llm/README.md) for usage
+
 ## License
 
 See [LICENSE](LICENSE).

@@ -6,6 +6,8 @@
 
 代码集中在 `app/` 目录，按 `i18n.js`（界面文案中英双语常量与语言状态）→ `crypto.js`（Web Crypto 加密封装，零依赖）→ `store.js`（IndexedDB 持久化，含会话加密层：逐条 AES-GCM 封套 + 内存密钥）→ `transfer.js`（会话导入导出：JSON 文件格式打包/解析、临时 ID 解耦与加密包解密校验，零依赖）→ `api.js`（请求与 SSE 解析）→ `markdown.js`（轻量 Markdown 渲染器，零依赖）→ `ui.js`（DOM 渲染与事件，含锁屏面板、加密与导入密码弹窗）→ `app.js`（内存状态与程序入口，含加密状态流转与导入导出编排）顺序加载，统一挂在 `window.SSC` 命名空间下（普通 `<script>`，非 ES module）。界面文字一律经 `SSC.I18n` 取当前语言文案（约定见 `i18n.js` 头部注释），其它模块不得硬编码自然语言文本。
 
+`dev/mock-llm/` 是仅供本地端到端测试的零依赖 Node mock OpenAI 兼容 LLM API（仅用 Node 内置模块，用法见 `dev/mock-llm/README.md`），不参与 `app/` 静态产物与部署流程；`dev/cache-bust.sh` 为构建用的 cache-bust 脚本。
+
 ## 目录结构约定（必须遵守）
 
 `app/` 内部按职责分层，禁止把所有文件堆在 `app/` 根目录：
@@ -37,6 +39,7 @@ README 按语言分版本维护：`README.md`（英文）与 `README.zh_CN.md`�
 ## 本地 E2E 测试约定（必须遵守）
 
 - **端口冲突检查**：本地 E2E 测试时，本地可能已经在默认端口上启动了服务。启动测试用的本地服务前必须先检查目标端口是否已被占用（如用 `ss -ltnp` / `lsof -i :<port>` 等查看）；若默认端口已被占用，应显式指定一个其他未占用的端口进行测试，避免测试误连到已存在的服务而测错对象。
+- **以 mock-llm 作为 LLM API 后端**：做端到端测试时，一律使用 `dev/mock-llm/` 的 mock OpenAI 兼容 LLM API（零依赖，用法见 `dev/mock-llm/README.md`）作为 LLM API 后端——不得调用真实 LLM API（消耗 token 额度），也不得指向任何可能泄露对话数据的外部地址；除非用户显式说明允许使用真实 API。若不使用真实 LLM API 就无法完成测试任务（例如需要验证真实模型输出下的行为），应先停下来告知用户原因，获得用户明确同意后方可继续。
 
 ## 注释标准（必须遵守）
 

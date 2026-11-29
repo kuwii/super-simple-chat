@@ -118,6 +118,10 @@ inputs.super-simple-chat.url = "github:kuwii/super-simple-chat";
 
 - 账户 / 登录 / 后端服务
 
+## 开发
+
+仓库附带一个零依赖的 mock OpenAI 兼容 LLM API（`dev/mock-llm/`），用于在不接入真实 LLM 后端的情况下做端到端测试；用法见 [dev/mock-llm/README.md](dev/mock-llm/README.md)
+
 ## License
 
 见 [LICENSE](LICENSE)。
