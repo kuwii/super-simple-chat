@@ -1,6 +1,10 @@
 [ [English](README.md) | 中文 ]
 
+<div align="center">
+  <img src="app/resources/logo.svg" alt="Super Simple Chat logo" width="96" height="96">
+
 # Super Simple Chat
+</div>
 
 超轻量级极简纯静态网页聊天工具：无构建、无依赖、无后端、无云端，纯本地运行。与任意 OpenAI 兼容格式 LLM API 通信；一切数据（对话、会话、配置）仅存于浏览器本地存储，绝不离开你的设备。
 

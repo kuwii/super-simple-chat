@@ -1,6 +1,10 @@
 [ English | [中文](README.zh_CN.md) ]
 
+<div align="center">
+  <img src="app/resources/logo.svg" alt="Super Simple Chat logo" width="96" height="96">
+
 # Super Simple Chat
+</div>
 
 An ultra-lightweight, purely static web chat tool: no build, no dependencies, no backend, no cloud — it runs entirely locally. It talks to any OpenAI-compatible LLM API; all data (conversations, sessions, settings) lives only in your browser's local storage and never leaves your device.
 
