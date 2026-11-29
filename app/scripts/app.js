@@ -75,6 +75,8 @@
       onSwitchSession: App.switchSession,
       onDeleteSession: App.deleteSession,
       onSessionLock: App.sessionLock,
+      onSessionManage: App.sessionManage,
+      onSessionReLock: App.relockSession,
       onExportSession: App.exportSession,
       onImportFile: App.importFile,
       onImportPasswordSubmit: App.importPasswordSubmit,
@@ -615,7 +617,7 @@
 
   /**
    * 把当前已解锁会话 id 集合同步给 UI（侧边栏锁图标三态依赖）；
-   * 加密 / 解锁 / 换钥 / 移除密码 / 删会话 / 启动后调用。
+   * 加密 / 解锁 / 换钥 / 移除密码 / 重新锁定 / 删会话 / 启动后调用。
    * @returns {void}
    */
   function syncUnlockUI() {
@@ -641,11 +643,36 @@
   }
 
   /**
+   * 重新锁定（恢复加密状态）指定会话：释放内存密钥即完成（解锁期间的写入均已封套落盘，
+   * 盘上数据不变），会话回到解密前的「加密而未解锁」态；若是活动会话则主区显示锁屏、
+   * 清空内存明文缓存（activeCache），内存会话记录的解密标题同步置空（与启动后记录规则一致）。
+   * 侧边栏锁图标与菜单「恢复加密」共用。
+   * 生成中不执行（避免释放密钥后流式 checkpoint 以明文落盘）；活动会话处于编辑态时先确认丢弃修改。
+   * @param {string} id 目标会话 id
+   * @returns {void} 会话不存在 / 非已解锁的加密会话 / 生成中 / 导入中时不执行
+   */
+  function relock(id) {
+    if (state.dbBroken || importBusy) return;
+    var s = null;
+    for (var i = 0; i < state.sessions.length; i++) {
+      if (state.sessions[i].id === id) { s = state.sessions[i]; break; }
+    }
+    if (!s || !s.encrypted || !SSC.DB.isUnlocked(id)) return;
+    if (state.streaming) return;
+    if (id === state.activeSessionId && !confirmDiscardEditing()) return;
+    SSC.DB.lockSession(id); /* 仅释放内存密钥，盘上数据不变 */
+    s.title = ''; /* 内存记录不留解密标题：与启动后加密锁定会话的 title 置空规则一致 */
+    syncUnlockUI(); /* 先刷新已解锁集合，setSessions 渲染时锁图标即为新状态 */
+    SSC.UI.setSessions(state.sessions, state.activeSessionId);
+    if (id === state.activeSessionId) loadActiveSession(); /* 显示锁屏；activeCache 重置为空（内存明文释放） */
+  }
+
+  /**
    * 侧边栏锁图标入口，按会话加密状态分支：
    * - 未加密：必要时先切换活动会话（编辑态先确认），再弹「设密码」弹窗；
    * - 加密而未解锁：切换活动会话（主区出现锁屏，在锁屏输密码）；已是活动会话则锁屏已在显示；
-   * - 加密且已解锁：弹「管理加密」弹窗（更换密码 / 暗号 / 移除密码）。
-   * 生成中不执行（加密 / 换钥需读写全部记录，与流式写入互斥）。
+   * - 加密且已解锁：重新锁定（释放内存密钥，恢复解密前的加密状态）。
+   * 生成中不执行（加密 / 换钥 / 重新锁定与流式写入互斥）。
    * @param {string} id 目标会话 id
    * @returns {void}
    */
@@ -664,7 +691,7 @@
     if (state.streaming) return;
 
     if (s.encrypted) {
-      SSC.UI.openLockModal('manage', s.encCode); /* 已解锁：管理（换钥 / 改暗号 / 移除） */
+      relock(id); /* 已解锁：点击即重新锁定（恢复加密状态） */
       return;
     }
     if (!SSC.Crypto.supported()) {
@@ -680,6 +707,31 @@
       loadActiveSession();
     }
     SSC.UI.openLockModal('encrypt', s.encCode || '');
+  };
+
+  /**
+   * 菜单「恢复加密」项入口：重新锁定（恢复加密状态）指定已解锁会话，
+   * 行为与点击侧边栏锁图标一致。
+   * @param {string} id 目标会话 id
+   * @returns {void}
+   */
+  App.relockSession = function (id) {
+    relock(id);
+  };
+
+  /**
+   * 打开指定会话的「管理加密」弹窗（更换密码 / 暗号 / 移除密码）：菜单项入口，仅对已解锁的加密会话生效。
+   * @param {string} id 目标会话 id
+   * @returns {void} 会话不存在 / 非已解锁的加密会话 / 生成中 / 导入中时不执行
+   */
+  App.sessionManage = function (id) {
+    if (state.dbBroken || importBusy) return;
+    var s = null;
+    for (var i = 0; i < state.sessions.length; i++) {
+      if (state.sessions[i].id === id) { s = state.sessions[i]; break; }
+    }
+    if (!s || !s.encrypted || !SSC.DB.isUnlocked(id) || state.streaming) return;
+    SSC.UI.openLockModal('manage', s.encCode);
   };
 
   /**

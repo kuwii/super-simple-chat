@@ -23,6 +23,8 @@
     onSwitchSession: null,
     onDeleteSession: null,
     onSessionLock: null,
+    onSessionManage: null,
+    onSessionReLock: null,
     onExportSession: null,
     onImportFile: null,
     onImportPasswordSubmit: null,
@@ -287,8 +289,8 @@
   /* ---------- 会话列表 ---------- */
 
   /**
-   * 同步已解锁会话集合（加密 / 解锁 / 换钥 / 移除密码 / 删会话后由 App 调用）：
-   * 侧边栏锁图标的三种形态（可加密 / 待解锁 / 已解锁可管理）依赖此状态。
+   * 同步已解锁会话集合（加密 / 解锁 / 换钥 / 移除密码 / 重新锁定 / 删会话后由 App 调用）：
+   * 侧边栏锁图标的三种形态（可加密 / 待解锁 / 已解锁可重新锁定）依赖此状态。
    * @param {Array<string>} ids 当前已解锁的会话 id 列表
    * @returns {void}
    */
@@ -299,7 +301,7 @@
   /**
    * 渲染侧边栏会话列表（标题缺省显示「新会话」；加密会话已解锁时显示解密后的标题，
    * 锁定（未解锁）时显示暗号或缺省「已加密会话」；
-   * 每行含锁图标（未加密=可加密 / 加密未解锁=待解锁 / 已解锁=可管理）与「...」操作按钮；点击行切换）。
+   * 每行含锁图标（未加密=可加密 / 加密未解锁=待解锁 / 已解锁=可重新锁定）与「...」操作按钮；点击行切换）。
    * 已解锁的加密会话整行（标题 + 锁图标）以蓝色高亮，提示其处于解密状态。
    * 渲染会重建全部行，若操作菜单正打开则先关闭。
    * @param {Array<object>} sessions 会话数组 { id, title, encrypted, encCode, ... }
@@ -316,11 +318,11 @@
       var unlocked = s.encrypted && unlockedSet.has(s.id);
       var item = make('div', 'session-item' + (s.id === activeId ? ' active' : '') + (unlocked ? ' unlocked' : ''));
 
-      /* 锁图标：三态（未加密=可加密 / 加密未解锁 / 已解锁可管理），文案随之不同 */
+      /* 锁图标：三态（未加密=可加密 / 加密未解锁 / 已解锁可重新锁定），文案随之不同 */
       var lock = make('button', 'session-lock' + (s.encrypted ? (unlocked ? ' unlocked' : ' locked') : ''));
       lock.type = 'button';
       SSC.I18n.bind(lock, !s.encrypted ? 'lockIconEncrypt'
-        : (unlocked ? 'lockIconManage' : 'lockIconUnlock'), null, 'title');
+        : (unlocked ? 'lockIconRelock' : 'lockIconUnlock'), null, 'title');
       lock.addEventListener('click', function (e) {
         /* 锁图标（阻止冒泡，避免触发整行切换）：交由 App 按加密状态分支处理 */
         e.stopPropagation();
@@ -364,7 +366,8 @@
   /* ---------- 会话操作弹出菜单（会话行右端「...」按钮触发，含加密 / 删除等操作） ---------- */
 
   /**
-   * 打开某会话的操作弹出菜单：按会话加密状态构建菜单项（加密 / 解锁 / 管理加密 + 删除），
+   * 打开某会话的操作弹出菜单：按会话加密状态构建菜单项（未加密=加密 / 加密未解锁=解锁 /
+   * 已解锁=管理加密 + 恢复加密，另含导出 / 删除），
    * 以 fixed 定位到「...」按钮下方（右缘对齐；视口下方空间不足时向上翻转）。
    * @param {object} s 会话对象 { id, encrypted, ... }（渲染时捕获，点击时可能已过期，仅取 id 与加密态）
    * @param {Element} anchor 「...」按钮（定位锚点，打开期间加 open 类保持高亮）
@@ -376,19 +379,41 @@
     sessionMenuAnchor = anchor;
     sessionMenu.innerHTML = '';
 
-    /* 加密项：文案随加密三态（未加密=加密 / 加密未解锁=解锁 / 已解锁=管理加密），点击与锁图标同分支 */
     var unlocked = s.encrypted && unlockedSet.has(s.id);
-    var encKey = !s.encrypted ? 'sessionMenuEncrypt'
-      : (unlocked ? 'sessionMenuManage' : 'sessionMenuUnlock');
-    var encItem = make('button', 'session-menu-item');
-    encItem.type = 'button';
-    SSC.I18n.bind(encItem, encKey);
-    encItem.addEventListener('click', function () {
-      /* 加密类操作：先关菜单，再交 App 按加密状态分支处理 */
-      closeSessionMenu();
-      if (handlers.onSessionLock) handlers.onSessionLock(s.id);
-    });
-    sessionMenu.appendChild(encItem);
+    if (unlocked) {
+      /* 已解锁：两个加密类项——「管理加密」打开管理弹窗；「恢复加密」重新锁定（与锁图标同行为） */
+      var manageItem = make('button', 'session-menu-item');
+      manageItem.type = 'button';
+      SSC.I18n.bind(manageItem, 'sessionMenuManage');
+      manageItem.addEventListener('click', function () {
+        /* 管理加密（更换密码 / 暗号 / 移除密码）：先关菜单，再交 App 打开弹窗 */
+        closeSessionMenu();
+        if (handlers.onSessionManage) handlers.onSessionManage(s.id);
+      });
+      sessionMenu.appendChild(manageItem);
+
+      var relockItem = make('button', 'session-menu-item');
+      relockItem.type = 'button';
+      SSC.I18n.bind(relockItem, 'sessionMenuReLock');
+      relockItem.addEventListener('click', function () {
+        /* 恢复加密（重新锁定）：先关菜单，再交 App（与点击侧边栏锁图标同分支） */
+        closeSessionMenu();
+        if (handlers.onSessionReLock) handlers.onSessionReLock(s.id);
+      });
+      sessionMenu.appendChild(relockItem);
+    } else {
+      /* 未加密 / 加密未解锁：单个加密项，文案随状态，点击与锁图标同分支 */
+      var encKey = !s.encrypted ? 'sessionMenuEncrypt' : 'sessionMenuUnlock';
+      var encItem = make('button', 'session-menu-item');
+      encItem.type = 'button';
+      SSC.I18n.bind(encItem, encKey);
+      encItem.addEventListener('click', function () {
+        /* 加密 / 解锁：先关菜单，再交 App 按加密状态分支处理 */
+        closeSessionMenu();
+        if (handlers.onSessionLock) handlers.onSessionLock(s.id);
+      });
+      sessionMenu.appendChild(encItem);
+    }
 
     /* 导出项：生成中不支持（仅活动会话可能生成中）——灰显不可点，悬停提示原因 */
     var exportBusy = streamingUi && s.id === activeSessionIdUi;

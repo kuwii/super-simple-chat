@@ -1440,7 +1440,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
 
 /* ---------- 会话加密（侧边栏锁图标 / 锁屏面板 / 加密弹窗） ---------- */
 
-/* 侧边栏会话锁按钮：三态 —— 未加密（可加密，hover 显现）/ 已加密未解锁（常显）/ 已解锁（可管理，开锁图标） */
+/* 侧边栏会话锁按钮：三态 —— 未加密（可加密，hover 显现）/ 已加密未解锁（常显）/ 已解锁（可重新锁定，开锁图标） */
 .session-lock {
   width: 13px;
   height: 13px;
@@ -1472,7 +1472,7 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   color: var(--ssc-accent);
 }
 
-/* 已解锁：开锁图标常显 + 蓝色高亮（表示加密会话当前已解锁、可管理，与标题高亮同色） */
+/* 已解锁：开锁图标常显 + 蓝色高亮（表示加密会话当前已解锁、可重新锁定，与标题高亮同色） */
 .session-lock.unlocked {
   -webkit-mask-image: url(../resources/lock-open.svg);
   mask-image: url(../resources/lock-open.svg);

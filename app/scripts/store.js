@@ -19,7 +19,8 @@
  * - 解锁后的会话密钥保存在内存 encKeys（sessionId → CryptoKey），页面生命周期内免密，
  *   所有写入路径（checkpoint / commitSend / commitFork / commitFinalize / setLeaf）
  *   自动把明文记录封套后落盘（会话记录经 sealSession：title 封套进 encTitle）；
- *   读取路径自动开封（会话记录经 openSession：已解锁时解封 title）。页面关闭后内存密钥即失，重新打开需输入密码。
+ *   读取路径自动开封（会话记录经 openSession：已解锁时解封 title）。页面关闭后内存密钥即失，重新打开需输入密码；
+ *   页面打开期间也可经 lockSession 主动释放密钥（重新锁定，恢复解密前的加密状态）。
  *
  * 约定：
  * - 所有方法异步（Promise）；每个操作级方法 = 一个原子事务（可跨多存储）
@@ -661,6 +662,17 @@
      */
     isUnlocked: function (sessionId) {
       return encKeys.has(sessionId);
+    },
+
+    /**
+     * 重新锁定（恢复加密状态）：仅释放内存密钥，不写盘——解锁期间的全部写入均已按封套落盘，
+     * 盘上数据始终是加密的；本操作只把会话恢复到「加密而未解锁」态（与刷新页面后的状态等价）。
+     * 纯内存操作，同步执行（与 isUnlocked 同理）；幂等，会话未解锁时为空操作。
+     * @param {string} sessionId 会话 id
+     * @returns {void}
+     */
+    lockSession: function (sessionId) {
+      encKeys.delete(sessionId);
     },
 
     /**
