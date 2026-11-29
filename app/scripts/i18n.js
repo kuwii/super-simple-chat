@@ -75,6 +75,10 @@
       newChatBtn: '+ New chat',
       untitledSession: 'New chat',
       deleteSessionBtn: 'Delete chat',
+      sessionMenuMore: 'Session actions',
+      sessionMenuEncrypt: 'Encrypt chat',
+      sessionMenuUnlock: 'Unlock chat',
+      sessionMenuManage: 'Manage encryption',
 
       /* —— 会话加密 —— */
       encryptedSession: 'Encrypted chat',
@@ -265,6 +269,10 @@
       newChatBtn: '+ 新建会话',
       untitledSession: '新会话',
       deleteSessionBtn: '删除会话',
+      sessionMenuMore: '会话操作',
+      sessionMenuEncrypt: '加密会话',
+      sessionMenuUnlock: '解锁会话',
+      sessionMenuManage: '管理加密',
 
       /* —— 会话加密 —— */
       encryptedSession: '已加密会话',

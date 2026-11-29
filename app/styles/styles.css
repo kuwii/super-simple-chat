@@ -507,11 +507,11 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   white-space: nowrap;
 }
 
-.session-del {
+.session-more {
   border: none;
   background: none;
   color: var(--ssc-icon);
-  font-size: 1rem;
+  font-size: 1.05rem;
   cursor: pointer;
   padding: 2px 4px;
   border-radius: 3px;
@@ -520,12 +520,48 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   flex-shrink: 0;
 }
 
-.session-item:hover .session-del {
+.session-item:hover .session-more {
   opacity: 0.6;
 }
 
-.session-del:hover {
-  opacity: 1 !important;
+.session-more:hover,
+.session-more.open {
+  opacity: 1;
+  color: var(--ssc-text);
+}
+
+/* 会话操作弹出菜单（会话行右端「...」触发；fixed 定位避开侧边栏滚动容器的裁剪） */
+.session-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 148px;
+  padding: 4px;
+  background: var(--ssc-surface);
+  border: 1px solid var(--ssc-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+}
+
+.session-menu-item {
+  display: block;
+  width: 100%;
+  border: none;
+  background: none;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 0.88rem;
+  color: var(--ssc-text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.session-menu-item:hover {
+  background: var(--ssc-session-hover);
+}
+
+/* 删除项：危险操作，常显危险色提示 */
+.session-menu-item--danger {
   color: var(--ssc-error);
 }
 

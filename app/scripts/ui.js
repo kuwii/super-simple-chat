@@ -52,6 +52,9 @@
   var managerModelFields; /* 模型管理模型表单（buildModelFields 返回的字段容器） */
   var currentEditId = null;
   var sidebarEl, sessionListEl;
+  var sessionMenu; /* 会话操作弹出菜单（fixed 定位，由会话行右端「...」按钮打开） */
+  var sessionMenuOpenId = null; /* 当前打开菜单对应的会话 id；null = 菜单关闭 */
+  var sessionMenuAnchor = null; /* 当前打开菜单的锚点按钮（「...」按钮，用于高亮与外侧点击判断） */
   var emptyStateEl;
   var inputbarEl; /* 输入区容器（锁屏时隐藏，解锁后恢复） */
   var lockEl, lockNameEl, lockPwInput, lockErrorEl, lockFormEl; /* 锁屏面板（主区） */
@@ -287,15 +290,17 @@
   /**
    * 渲染侧边栏会话列表（标题缺省显示「新会话」；加密会话已解锁时显示解密后的标题，
    * 锁定（未解锁）时显示暗号或缺省「已加密会话」；
-   * 每行含锁图标（未加密=可加密 / 加密未解锁=待解锁 / 已解锁=可管理）与删除按钮；点击行切换）。
+   * 每行含锁图标（未加密=可加密 / 加密未解锁=待解锁 / 已解锁=可管理）与「...」操作按钮；点击行切换）。
+   * 渲染会重建全部行，若操作菜单正打开则先关闭。
    * @param {Array<object>} sessions 会话数组 { id, title, encrypted, encCode, ... }
    * @param {string|null} activeId 当前活动会话 id（加 active 样式）
    * @returns {void}
    */
   UI.setSessions = function (sessions, activeId) {
     if (!sessionListEl) return;
+    closeSessionMenu(); /* 行即将重建，已打开的菜单及其锚点随之失效 */
     sessionListEl.innerHTML = '';
-    /* 每个会话渲染一行（锁图标 + 标题 + 删除按钮，点击行切换） */
+    /* 每个会话渲染一行（锁图标 + 标题 + 「...」操作按钮，点击行切换） */
     sessions.forEach(function (s) {
       var item = make('div', 'session-item' + (s.id === activeId ? ' active' : ''));
 
@@ -324,16 +329,17 @@
       } else {
         SSC.I18n.bind(title, 'untitledSession');
       }
-      var del = make('button', 'session-del', '×');
-      del.type = 'button';
-      SSC.I18n.bind(del, 'deleteSessionBtn', null, 'title');
-      del.addEventListener('click', function (e) {
-        /* 删除会话（阻止冒泡，避免触发整行切换） */
+      var more = make('button', 'session-more', '⋯');
+      more.type = 'button';
+      SSC.I18n.bind(more, 'sessionMenuMore', null, 'title');
+      more.addEventListener('click', function (e) {
+        /* 「...」（阻止冒泡，避免触发整行切换）：切换该会话的操作菜单 */
         e.stopPropagation();
-        if (handlers.onDeleteSession) handlers.onDeleteSession(s.id);
+        if (sessionMenuOpenId === s.id) closeSessionMenu();
+        else openSessionMenu(s, more);
       });
       item.appendChild(title);
-      item.appendChild(del);
+      item.appendChild(more);
       item.addEventListener('click', function () {
         /* 点击行切换会话（当前活动会话不触发） */
         if (s.id !== activeId && handlers.onSwitchSession) {
@@ -343,6 +349,70 @@
       sessionListEl.appendChild(item);
     });
   };
+
+  /* ---------- 会话操作弹出菜单（会话行右端「...」按钮触发，含加密 / 删除等操作） ---------- */
+
+  /**
+   * 打开某会话的操作弹出菜单：按会话加密状态构建菜单项（加密 / 解锁 / 管理加密 + 删除），
+   * 以 fixed 定位到「...」按钮下方（右缘对齐；视口下方空间不足时向上翻转）。
+   * @param {object} s 会话对象 { id, encrypted, ... }（渲染时捕获，点击时可能已过期，仅取 id 与加密态）
+   * @param {Element} anchor 「...」按钮（定位锚点，打开期间加 open 类保持高亮）
+   * @returns {void}
+   */
+  function openSessionMenu(s, anchor) {
+    closeSessionMenu(); /* 复位状态与旧锚点高亮 */
+    sessionMenuOpenId = s.id;
+    sessionMenuAnchor = anchor;
+    sessionMenu.innerHTML = '';
+
+    /* 加密项：文案随加密三态（未加密=加密 / 加密未解锁=解锁 / 已解锁=管理加密），点击与锁图标同分支 */
+    var unlocked = s.encrypted && unlockedSet.has(s.id);
+    var encKey = !s.encrypted ? 'sessionMenuEncrypt'
+      : (unlocked ? 'sessionMenuManage' : 'sessionMenuUnlock');
+    var encItem = make('button', 'session-menu-item');
+    encItem.type = 'button';
+    SSC.I18n.bind(encItem, encKey);
+    encItem.addEventListener('click', function () {
+      /* 加密类操作：先关菜单，再交 App 按加密状态分支处理 */
+      closeSessionMenu();
+      if (handlers.onSessionLock) handlers.onSessionLock(s.id);
+    });
+    sessionMenu.appendChild(encItem);
+
+    var delItem = make('button', 'session-menu-item session-menu-item--danger');
+    delItem.type = 'button';
+    SSC.I18n.bind(delItem, 'deleteSessionBtn');
+    delItem.addEventListener('click', function () {
+      /* 删除会话：先关菜单，再交 App（App 内弹确认框） */
+      closeSessionMenu();
+      if (handlers.onDeleteSession) handlers.onDeleteSession(s.id);
+    });
+    sessionMenu.appendChild(delItem);
+
+    /* fixed 定位：右缘对齐按钮；下方放不下则向上翻转；左右超出视口时收敛到视口内 */
+    sessionMenu.hidden = false;
+    var r = anchor.getBoundingClientRect();
+    var mw = sessionMenu.offsetWidth;
+    var mh = sessionMenu.offsetHeight;
+    var left = Math.max(6, Math.min(r.right - mw, window.innerWidth - mw - 6));
+    var top = r.bottom + 4;
+    if (top + mh > window.innerHeight - 6) top = Math.max(6, r.top - mh - 4);
+    sessionMenu.style.left = left + 'px';
+    sessionMenu.style.top = top + 'px';
+    anchor.classList.add('open');
+  }
+
+  /**
+   * 关闭会话操作弹出菜单（清除打开状态与锚点高亮；幂等）。
+   * @returns {void}
+   */
+  function closeSessionMenu() {
+    if (sessionMenuOpenId === null) return;
+    sessionMenuOpenId = null;
+    if (sessionMenuAnchor) sessionMenuAnchor.classList.remove('open');
+    sessionMenuAnchor = null;
+    if (sessionMenu) sessionMenu.hidden = true;
+  }
 
   /* ---------- 锁屏面板（活动会话加密而未解锁时替代消息区 + 输入区） ---------- */
 
@@ -1338,7 +1408,8 @@
 
   /**
    * 构建主界面：侧边栏（新建会话 + 会话列表）+ 主面板（顶栏模型选择/管理与右侧 GitHub/语言/主题按钮、
-   * 消息区、输入框与下方操作行（左：上下文窗口使用指示；右：发送/停止，预留更多功能位））；绑定 Enter 发送等事件。
+   * 消息区、输入框与下方操作行（左：上下文窗口使用指示；右：发送/停止，预留更多功能位））；
+   * 另建会话操作弹出菜单元素并注册其全局关闭监听（外侧点击 / Esc / resize / 列表滚动）；绑定 Enter 发送等事件。
    * @param {Element} container 挂载容器
    * @returns {void}
    */
@@ -1527,6 +1598,33 @@
     mainView.appendChild(sidebarEl);
     mainView.appendChild(mainPanel);
     container.appendChild(mainView);
+
+    /* 会话操作弹出菜单：fixed 定位（避开侧边栏滚动容器的裁剪与滚动跟随），挂在容器顶层 */
+    sessionMenu = make('div', 'session-menu');
+    sessionMenu.hidden = true;
+    container.appendChild(sessionMenu);
+
+    /* 菜单关闭逻辑：点菜单与锚点之外（document 捕获阶段先于其它点击处理器执行）、
+       Esc、窗口尺寸变化、侧边栏列表滚动（锚点与菜单位置脱节） */
+    document.addEventListener('click', function (e) {
+      /* 点击落在菜单外且不在锚点按钮上：关闭（点在其它行的「...」上则关旧开新） */
+      if (sessionMenuOpenId === null) return;
+      if (sessionMenu.contains(e.target)) return;
+      if (sessionMenuAnchor && sessionMenuAnchor.contains(e.target)) return;
+      closeSessionMenu();
+    }, true);
+    document.addEventListener('keydown', function (e) {
+      /* Esc：关闭 */
+      if (sessionMenuOpenId !== null && e.key === 'Escape') closeSessionMenu();
+    });
+    window.addEventListener('resize', function () {
+      /* 视口尺寸变化后菜单位置失效：直接关闭 */
+      closeSessionMenu();
+    });
+    sessionListEl.addEventListener('scroll', function () {
+      /* 侧边栏滚动时菜单与锚点脱节：关闭 */
+      closeSessionMenu();
+    }, true);
   }
 
   /**
