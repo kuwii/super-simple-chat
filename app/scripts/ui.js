@@ -50,6 +50,7 @@
   var settingsView, mainView;
   var settingsModelFields; /* settings page model form (the field container returned by buildModelFields) */
   var messagesEl, inputEl, sendBtn, stopBtn;
+  var chatAreaEl, chatVeilEl; /* chat area wrapper (messages + edit veil) and the edit-mode veil overlay (hidden unless a message is being edited) */
   var ctxInfoEl; /* context window usage indicator (left end of the action row below the input area; hidden by default) */
   var ctxInfoData = null; /* arguments of the most recent setContextUsage call (used to re-render the indicator text after a language switch) */
   var modelSelect, manageModelsBtn, themeToggleBtn;
@@ -501,7 +502,7 @@
     if (lockPwInput) lockPwInput.value = '';
     UI.setLockError(null);
     lockEl.hidden = false;
-    if (messagesEl) messagesEl.hidden = true;
+    if (chatAreaEl) chatAreaEl.hidden = true; /* hide the whole chat area (including the edit veil) while locked */
     if (inputbarEl) inputbarEl.hidden = true;
     if (lockPwInput) lockPwInput.focus();
   };
@@ -516,7 +517,7 @@
     if (lockNameEl) lockNameEl.textContent = '';
     if (lockPwInput) lockPwInput.value = '';
     UI.setLockError(null);
-    if (messagesEl) messagesEl.hidden = false;
+    if (chatAreaEl) chatAreaEl.hidden = false;
     if (inputbarEl) inputbarEl.hidden = false;
   };
 
@@ -1133,13 +1134,18 @@
   };
 
   /**
-   * Highlight the message bubble being edited (nodeId null clears all highlights).
+   * Highlight the message bubble being edited and dim the rest of the chat area behind a veil overlay (nodeId null clears
+   * all highlights and hides the veil).
    * @param {string|null} nodeId id of the node being edited
    * @returns {void}
    */
   UI.setEditing = function (nodeId) {
     if (!messagesEl) return;
     editingNodeId = nodeId || null;
+    /* edit veil: dims the whole chat area while a message is being edited (the edited message is lifted above it via z-index) */
+    var dim = !!nodeId;
+    if (chatVeilEl) chatVeilEl.hidden = !dim;
+    messagesEl.classList.toggle('edit-dim', dim);
     var msgs = messagesEl.querySelectorAll('.msg[data-node-id]');
     for (var i = 0; i < msgs.length; i++) {
       /* sync the highlight and the edit/cancel button icon: only the target message is in edit mode */
@@ -1707,9 +1713,16 @@
     inputbar.appendChild(inputRow);
     inputbar.appendChild(inputActions);
 
+    /* chat area wrapper: the message scroll area + the edit-mode veil overlay (positioned over the messages area only) */
+    chatAreaEl = make('div', 'chat-area');
+    chatAreaEl.appendChild(messagesEl);
+    chatVeilEl = make('div', 'chat-veil');
+    chatVeilEl.hidden = true;
+    chatAreaEl.appendChild(chatVeilEl);
+
     mainPanel.appendChild(header);
     mainPanel.appendChild(lockEl);
-    mainPanel.appendChild(messagesEl);
+    mainPanel.appendChild(chatAreaEl);
     mainPanel.appendChild(inputbar);
 
     mainView.appendChild(sidebarEl);
