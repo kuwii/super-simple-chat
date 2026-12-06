@@ -1228,7 +1228,12 @@
   /**
    * Switch to the history branch ending at nodeId (any node can head a branch, including the end of an old branch):
    * update leafId (and persist it) and re-render the branch path.
-   * Not executed while generating, when the target is root, or when it is already the end of the current branch.
+   * Edit mode: the message being edited must stay on the target branch — when it does not (the common case when switching to another
+   * version, since the version switcher lives on the fork itself), unsent changes are confirmed first (confirmDiscardEditing wording) and
+   * then edit mode is left, so the highlight, the veil and the input box can never keep pointing at a message that is no longer rendered;
+   * when nothing was changed edit mode is left silently. Editing a message that stays on the target branch keeps edit mode untouched.
+   * Not executed while generating, when the target is root, when it is already the end of the current branch, or when discarding the
+   * pending edits was declined.
    * @param {string} nodeId branch head node id
    * @returns {void}
    */
@@ -1238,6 +1243,11 @@
     if (!session) return;
     var n = state.activeCache.get(nodeId);
     if (!n || n.role === 'root' || nodeId === session.leafId) return;
+    /* the message being edited leaves the target branch → it can no longer be highlighted, so the edit state has to go with it */
+    if (state.editingNode && !isOnBranchPath(state.editingNode, nodeId)) {
+      if (editingChangesPending() && !window.confirm(SSC.I18n.t('confirmDiscardEditing'))) return;
+      clearEditing();
+    }
     session.leafId = nodeId;
     persistOp(SSC.DB.setLeaf(session));
     renderBranch(session);
@@ -1295,7 +1305,8 @@
   };
 
   /**
-   * Switch to a version (fork node): jump to the newest branch end in that version's subtree (delegates to switchBranch).
+   * Switch to a version (fork node): jump to the newest branch end in that version's subtree (delegates to switchBranch, which also
+   * handles leaving edit mode when the edited message does not stay on the target branch).
    * @param {string} nodeId fork version node id (must not be root)
    * @returns {void}
    */
@@ -1369,6 +1380,18 @@
     if (!window.confirm(SSC.I18n.t('confirmDiscardEditing'))) return false;
     clearEditing();
     return true;
+  }
+
+  /**
+   * Whether the message being edited currently holds unsent changes (input text or pending images differ from that message).
+   * @returns {boolean} true = there are changes that would be lost by leaving edit mode; false = not in edit mode, the target is
+   *   missing (defensive) or nothing was changed
+   */
+  function editingChangesPending() {
+    if (!state.editingNode) return false;
+    var n = state.activeCache.get(state.editingNode);
+    if (!n) return false;
+    return SSC.UI.getInputText() !== n.content || imagesDiffer(n.images, SSC.UI.getPendingImages());
   }
 
   /* ---------- Model management ---------- */
@@ -1622,6 +1645,22 @@
       cur = n.parentId;
     }
     return path;
+  }
+
+  /**
+   * Whether a node lies on the branch path ending at the given branch head (walks the parent chain, so it works for a branch that is
+   * not the current one; does not change any state).
+   * @param {string} nodeId id of the node to look for
+   * @param {string} leafId id of the branch head to trace back from
+   * @returns {boolean} true when the node is on that branch path (the root placeholder is never part of a path)
+   */
+  function isOnBranchPath(nodeId, leafId) {
+    var path = branchPath(leafId);
+    for (var i = 0; i < path.length; i++) {
+      /* one node of the target branch path */
+      if (path[i].id === nodeId) return true;
+    }
+    return false;
   }
 
   /**

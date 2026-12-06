@@ -1136,22 +1136,32 @@
   /**
    * Highlight the message bubble being edited and dim the rest of the chat area behind a veil overlay (nodeId null clears
    * all highlights and hides the veil).
+   * Defensive: when nodeId does not match any rendered message (the branch was switched/imported away from it) the edit state is
+   * dropped instead of showing the veil over the whole chat area with no message lifted above it; editingNodeId mirrors the effective
+   * result, not the argument.
    * @param {string|null} nodeId id of the node being edited
    * @returns {void}
    */
   UI.setEditing = function (nodeId) {
     if (!messagesEl) return;
-    editingNodeId = nodeId || null;
+    var id = nodeId || null;
+    var msgs = messagesEl.querySelectorAll('.msg[data-node-id]');
+    var target = null;
+    for (var i = 0; i < msgs.length; i++) {
+      /* the rendered message carrying this node id, if any */
+      if (id && msgs[i].getAttribute('data-node-id') === id) { target = msgs[i]; break; }
+    }
+    if (!target) id = null; /* not rendered here: no highlight could be shown, so there must be no veil either */
+    editingNodeId = id;
     /* edit veil: dims the whole chat area while a message is being edited (the edited message is lifted above it via z-index) */
-    var dim = !!nodeId;
+    var dim = !!id;
     if (chatVeilEl) chatVeilEl.hidden = !dim;
     messagesEl.classList.toggle('edit-dim', dim);
-    var msgs = messagesEl.querySelectorAll('.msg[data-node-id]');
-    for (var i = 0; i < msgs.length; i++) {
+    for (var j = 0; j < msgs.length; j++) {
       /* sync the highlight and the edit/cancel button icon: only the target message is in edit mode */
-      var isEditing = !!nodeId && msgs[i].getAttribute('data-node-id') === nodeId;
-      msgs[i].classList.toggle('editing', isEditing);
-      var btn = msgs[i].querySelector('.edit-btn');
+      var isEditing = !!target && msgs[j] === target;
+      msgs[j].classList.toggle('editing', isEditing);
+      var btn = msgs[j].querySelector('.edit-btn');
       if (btn) updateEditButton(btn, isEditing);
     }
   };
