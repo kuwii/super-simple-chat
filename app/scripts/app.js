@@ -386,7 +386,7 @@
       var isEdit = T && T.role === 'user' ? T : null;
       state.editingNode = null;
       SSC.UI.setEditing(null);
-      if (isEdit && (text !== isEdit.content || imagesDiffer(isEdit.images, imgs))) {
+      if (isEdit && inputDiffersFrom(isEdit, imgs)) {
         SSC.UI.clearInput();
         App.fork(isEdit.id, text, imgs);
         return;
@@ -890,11 +890,15 @@
    * A wrong password keeps the modal open for retries; cancel / write failure / parse failure all stop the import (sessions imported
    * successfully so far are kept).
    * On success the active pointer switches to the first imported session and the view is re-rendered.
+   * While a message is being edited, unsent changes are confirmed first (they cannot survive the switch to the imported session).
    * @param {File} file export file chosen by the user
    * @returns {void}
    */
   App.importFile = function (file) {
     if (!file || importBusy || state.streaming || state.dbBroken) return;
+    /* the imported sessions replace the current view (the active pointer moves to the first imported one), so unsent edits are lost:
+       confirm before reading the file, same rule as switching sessions */
+    if (!confirmDiscardEditing()) return;
     SSC.Transfer.readText(file)
       .then(function (text) { return SSC.Transfer.parseFile(text); })
       .then(function (data) {
@@ -1272,12 +1276,8 @@
     if (!n || n.role !== 'user' || state.editingNode === nodeId) return;
 
     /* another message is already being edited and the input box has changes: confirm discarding first */
-    if (state.editingNode) {
-      var old = state.activeCache.get(state.editingNode);
-      if (old && (SSC.UI.getInputText() !== old.content ||
-          imagesDiffer(old.images, SSC.UI.getPendingImages()))) {
-        if (!window.confirm(SSC.I18n.t('confirmSwitchEdit'))) return;
-      }
+    if (state.editingNode && inputDiffersFrom(state.activeCache.get(state.editingNode))) {
+      if (!window.confirm(SSC.I18n.t('confirmSwitchEdit'))) return;
     }
 
     state.editingNode = nodeId;
@@ -1296,9 +1296,7 @@
    */
   App.cancelEdit = function () {
     if (!state.editingNode) return;
-    var n = state.activeCache.get(state.editingNode);
-    if (n && (SSC.UI.getInputText() !== n.content ||
-        imagesDiffer(n.images, SSC.UI.getPendingImages()))) {
+    if (inputDiffersFrom(state.activeCache.get(state.editingNode))) {
       if (!window.confirm(SSC.I18n.t('confirmCancelEdit'))) return;
     }
     clearEditing();
@@ -1389,9 +1387,22 @@
    */
   function editingChangesPending() {
     if (!state.editingNode) return false;
-    var n = state.activeCache.get(state.editingNode);
+    return inputDiffersFrom(state.activeCache.get(state.editingNode));
+  }
+
+  /**
+   * Whether the input box (text + pending images) differs from the given message, i.e. whether the unsent edits of that message would
+   * be lost by leaving its edit mode. Single source of truth for that comparison (cancel edit / switch edit target / switch branch /
+   * send-as-fork all use it); the text side is compared against the trimmed content, matching what App.send submits.
+   * @param {object|null|undefined} n message node to compare with; a missing node means there is nothing to compare (never differs)
+   * @param {Array<string>|undefined} pendingImages image list to compare; defaults to the current attachment strip (pass the list
+   *   already taken by App.send, which has cleared the strip by then)
+   * @returns {boolean} true = the input box holds something that differs from that message
+   */
+  function inputDiffersFrom(n, pendingImages) {
     if (!n) return false;
-    return SSC.UI.getInputText() !== n.content || imagesDiffer(n.images, SSC.UI.getPendingImages());
+    var imgs = pendingImages === undefined ? SSC.UI.getPendingImages() : pendingImages;
+    return SSC.UI.getInputText() !== trim(n.content) || imagesDiffer(n.images, imgs);
   }
 
   /* ---------- Model management ---------- */

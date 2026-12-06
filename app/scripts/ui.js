@@ -588,6 +588,7 @@
 
   /**
    * Clear every message in the message area and restore the "start a new conversation" empty-state hint.
+   * Also drops the edit-mode visuals (veil + dim + highlight mirror), since no edited message survives the clearing.
    * @returns {void}
    */
   UI.clearMessages = function () {
@@ -595,6 +596,11 @@
     var msgs = messagesEl.querySelectorAll('.msg');
     for (var i = 0; i < msgs.length; i++) msgs[i].parentNode.removeChild(msgs[i]);
     if (emptyStateEl) emptyStateEl.hidden = false;
+    /* the edited message is gone with them: drop the edit visuals here too, so no caller can leave the veil dimming an empty area
+       (a later setEditing(nodeId) re-applies them once the new messages are rendered) */
+    editingNodeId = null;
+    if (chatVeilEl) chatVeilEl.hidden = true;
+    messagesEl.classList.remove('edit-dim');
   };
 
   /* ---------- Messages ---------- */
