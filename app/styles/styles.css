@@ -1629,7 +1629,11 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   align-items: flex-start;
 }
 
-/* edit button (user messages only; pencil icon button) */
+/* edit button (user messages only; pencil icon button).
+   Hidden by default and only revealed on hover to keep the UI clean: the trigger is the whole .msg block
+   (bubble + surroundings + action area), so moving between the bubble and the button — even across the small
+   margin gap — never leaves the .msg hover region and the button cannot flicker away before being clicked.
+   Also revealed for keyboard focus and while the message is being edited (the button shows the cancel icon). */
 .edit-btn {
   display: inline-flex;
   align-items: center;
@@ -1640,8 +1644,22 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   padding: 4px 6px;
   border-radius: 8px;
   cursor: pointer;
+  opacity: 0;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+/* reveal on hover over the message block, on keyboard focus, or while this message is in edit mode */
+.msg:hover .edit-btn,
+.edit-btn:focus-visible,
+.msg.editing .edit-btn {
   opacity: 0.8;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+/* touch devices have no hover state: keep the edit button always visible there */
+@media (hover: none) {
+  .edit-btn {
+    opacity: 0.8;
+  }
 }
 
 /* message action icon: the graphics are standalone SVGs under resources/, rendered through a CSS mask (background uses currentColor to follow the button color) */
