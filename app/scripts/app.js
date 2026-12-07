@@ -36,6 +36,7 @@
   var MIN_MEASURE_MS = 200; /* shortest measurable decode window (ms): when the decode window is shorter than this (e.g. a very short reply) the speed is unreliable and not shown */
   var EST_IMAGE_TOKENS = 1000; /* rough token cost of a single image (vision tokens vary widely by encoder; used only for context estimates, not an exact value) */
   var MIN_PASSWORD_LEN = 4; /* minimum session encryption password length (matches the UI field minLength; this is a defensive re-check) */
+  var VERSION_PREVIEW_LEN = 40; /* one-line content preview length in the version management panel (characters; longer previews get an ellipsis) */
 
   /* The context-compression prompts (summary wrapper text and compression instruction) are natural-language texts sent to
      the LLM; like other UI texts they come from SSC.I18n in the current language (keys: summaryPrefix / summarySuffix /
@@ -75,6 +76,7 @@
       onStartEdit: App.startEdit,
       onCancelEdit: App.cancelEdit,
       onSwitchVersion: App.switchVersion,
+      onDeleteVersion: App.deleteVersion,
       onNewSession: App.newSession,
       onSwitchSession: App.switchSession,
       onDeleteSession: App.deleteSession,
@@ -1342,6 +1344,57 @@
   }
 
   /**
+   * Delete a fork version: remove the chosen version node and its whole subtree (that version's message plus every
+   * message after it) in one atomic step, after a confirmation dialog (the deletion is irreversible). The currently
+   * shown version is never deleted — it lies on the current branch path and deleting it would dangle the leafId
+   * chain — so the session record and the visible branch never change; only the version bar is re-rendered.
+   * Does nothing while generating (an in-flight stream may write into the subtree).
+   * @param {string} nodeId id of the version node to delete (a sibling version under some fork point)
+   * @returns {void}
+   */
+  App.deleteVersion = function (nodeId) {
+    if (state.streaming) return;
+    var session = activeSession();
+    if (!session) return;
+    var n = state.activeCache.get(nodeId);
+    if (!n || n.role === 'root') return;
+    var parent = state.activeCache.get(n.parentId);
+    if (!parent) return;
+    /* defensive: the currently shown version (on the current branch path) can never be deleted; the UI already hides
+       its delete button */
+    if (isOnBranchPath(nodeId, session.leafId)) return;
+    if (!window.confirm(SSC.I18n.t('confirmDeleteVersion', [versionPreview(n)]))) return;
+
+    var doomed = collectSubtree(nodeId);
+    var idx = parent.children.indexOf(nodeId);
+    if (idx !== -1) parent.children.splice(idx, 1);
+    /* drop the deleted nodes from the in-memory cache (the editing target can never be inside the deleted subtree:
+       it is always on the current branch path) */
+    for (var i = 0; i < doomed.length; i++) state.activeCache.delete(doomed[i].id);
+
+    persistOp(SSC.DB.deleteBranch(doomed, parent));
+    renderBranch(session);
+  };
+
+  /**
+   * Collect a subtree (the node itself plus every descendant) from the active session cache.
+   * @param {string} rootId subtree root node id
+   * @returns {Array<object>} array of nodes (subtree root first, DFS order)
+   */
+  function collectSubtree(rootId) {
+    var out = [];
+    var stack = [rootId];
+    while (stack.length) {
+      var id = stack.pop();
+      var n = state.activeCache.get(id);
+      if (!n) continue;
+      out.push(n);
+      for (var i = 0; i < n.children.length; i++) stack.push(n.children[i]);
+    }
+    return out;
+  }
+
+  /**
    * Clear edit mode: remove the highlight and clear the input box (as if the edit button had never been clicked). Returns immediately when
    * not in edit mode.
    * @returns {void}
@@ -1968,7 +2021,7 @@
    * Compute the fork version switcher options of a node: when the parent has more than one child (a fork happened),
    * return the version list (sorted by creation time ascending, the current node marked active); otherwise return null.
    * @param {object} n message node
-   * @returns {Array<{id: string, createdAt: number, active: boolean}>|null} version list or null
+   * @returns {Array<{id: string, createdAt: number, active: boolean, preview: string}>|null} version list or null
    */
   function versionsFor(n) {
     if (!n.parentId) return null;
@@ -1978,9 +2031,22 @@
     return p.children
       .map(function (cid) {
         var c = state.activeCache.get(cid);
-        return { id: cid, createdAt: c ? c.createdAt : 0, active: cid === n.id };
+        /* preview: one-line content snippet shown in the version management panel */
+        return { id: cid, createdAt: c ? c.createdAt : 0, active: cid === n.id, preview: versionPreview(c) };
       })
       .sort(function (a, b) { return a.createdAt - b.createdAt; });
+  }
+
+  /**
+   * Build a one-line content preview of a message node for the version management panel: whitespace collapsed, truncated
+   * to VERSION_PREVIEW_LEN characters with an ellipsis; empty content falls back to a localized "(empty)" placeholder.
+   * @param {object|null|undefined} n message node
+   * @returns {string} preview text (never empty)
+   */
+  function versionPreview(n) {
+    var text = n && typeof n.content === 'string' ? n.content.replace(/\s+/g, ' ').trim() : '';
+    if (!text) return SSC.I18n.t('versionPreviewEmpty');
+    return text.length > VERSION_PREVIEW_LEN ? text.slice(0, VERSION_PREVIEW_LEN) + '…' : text;
   }
 
   /**

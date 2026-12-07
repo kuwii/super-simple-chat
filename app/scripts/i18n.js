@@ -160,6 +160,12 @@
       cancelEditAria: 'Cancel editing this message',
       versionsLabel: '{0} versions',
       switchToVersion: 'Switch to version {0}',
+      versionsMenuTitle: 'Manage versions (switch or delete)',
+      versionMenuCurrent: 'Current',
+      versionMenuCurrentTitle: 'The version currently shown cannot be deleted',
+      versionMenuDelete: 'Delete',
+      versionMenuDeleteTitle: 'Delete this version and every message after it',
+      versionPreviewEmpty: '(empty)',
       usageInput: 'in {0}',
       usageOutput: 'out {0}',
       usageCached: 'cached {0}',
@@ -199,6 +205,7 @@
       confirmCancelEdit: 'The input has been modified. Discard the changes and stop editing?',
       confirmDiscardEditing: 'You are editing a message; unsent changes will be lost. Continue?',
       confirmDeleteModel: 'Delete the model "{0}"?',
+      confirmDeleteVersion: 'Delete version "{0}" and every message after it? This cannot be undone.',
       warnNoImageSupport: 'The current model does not support image input, but the message or the conversation history contains images. Enable "Supports image input" for this model in the model manager, or switch to a model that supports images.',
 
       /* —— Request and stream errors —— */
@@ -368,6 +375,12 @@
       cancelEditAria: '取消编辑这条消息',
       versionsLabel: '{0} 个版本',
       switchToVersion: '切换到版本 {0}',
+      versionsMenuTitle: '管理版本（切换 / 删除）',
+      versionMenuCurrent: '当前',
+      versionMenuCurrentTitle: '当前显示中的版本不可删除',
+      versionMenuDelete: '删除',
+      versionMenuDeleteTitle: '删除这个版本及其之后的所有消息',
+      versionPreviewEmpty: '（无内容）',
       usageInput: '输入 {0}',
       usageOutput: '输出 {0}',
       usageCached: '缓存命中 {0}',
@@ -407,6 +420,7 @@
       confirmCancelEdit: '输入框内容已修改，确定放弃修改并退出编辑吗？',
       confirmDiscardEditing: '正在编辑一条消息，未发送的修改将丢失。确定继续吗？',
       confirmDeleteModel: '确定删除模型「{0}」？',
+      confirmDeleteVersion: '确定删除版本「{0}」及其之后的所有消息吗？删除后无法恢复。',
       warnNoImageSupport: '当前模型不支持图片输入，但消息或历史消息中包含图片。请在模型管理中为该模型启用「支持图片输入」，或切换到支持图片的模型。',
 
       /* —— Request and stream errors —— */

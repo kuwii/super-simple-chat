@@ -951,6 +951,26 @@
       });
     },
 
+    /**
+     * Branch deletion: delete a whole message subtree (the deleted version plus every message after it) together with
+     * its leftover streaming checkpoints, and rewrite the parent node (the deleted child id already removed from
+     * children), atomic in a single transaction. The session record is never touched: the deleted subtree is always
+     * off the current branch (the app layer refuses to delete the version on the branch path), so leafId stays valid.
+     * @param {Array<object>} nodes every node of the deleted subtree (subtree root included)
+     * @param {object} parentNode parent node (the deleted child id has already been removed from children)
+     * @returns {Promise<void>}
+     */
+    deleteBranch: async function (nodes, parentNode) {
+      await withTx([STORE_MESSAGES, STORE_CACHE], async function (os) {
+        for (var i = 0; i < nodes.length; i++) {
+          var key = [nodes[i].sessionId, nodes[i].id];
+          await delReq(os[STORE_MESSAGES], key);
+          await delReq(os[STORE_CACHE], key); /* drop any leftover checkpoint of the deleted nodes */
+        }
+        await putReq(os[STORE_MESSAGES], await sealRecord(STORE_MESSAGES, parentNode));
+      });
+    },
+
     /* ---------- message-cache (crash reconciliation) ---------- */
 
     /**

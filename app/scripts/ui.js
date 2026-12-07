@@ -20,6 +20,7 @@
     onStartEdit: null,
     onCancelEdit: null,
     onSwitchVersion: null,
+    onDeleteVersion: null,
     onNewSession: null,
     onSwitchSession: null,
     onDeleteSession: null,
@@ -63,6 +64,8 @@
   var sessionMenu; /* session action popup menu (fixed positioning, opened by the "..." button at the right end of a session row) */
   var sessionMenuOpenId = null; /* id of the session whose menu is currently open; null = menu closed */
   var sessionMenuAnchor = null; /* anchor button of the currently open menu (the "..." button, used for highlighting and outside-click detection) */
+  var versionMenu; /* fork version management panel (fixed positioning, opened by the "n versions" label of a fork node) */
+  var versionMenuAnchor = null; /* anchor element (the "n versions" label button) of the currently open panel; null = panel closed */
   var activeSessionIdUi = null; /* current active session id (set by setSessions; used to gray out export while generating) */
   var streamingUi = false; /* generating flag (set by setStreaming; only the active session can be generating) */
   var importFileInput = null; /* file picker of the "import" button (hidden) */
@@ -593,6 +596,7 @@
    */
   UI.clearMessages = function () {
     if (!messagesEl) return;
+    closeVersionMenu(); /* the version bars (panel anchors) are about to be removed: an open panel would detach from its anchor */
     var msgs = messagesEl.querySelectorAll('.msg');
     for (var i = 0; i < msgs.length; i++) msgs[i].parentNode.removeChild(msgs[i]);
     if (emptyStateEl) emptyStateEl.hidden = false;
@@ -617,7 +621,7 @@
    * @param {string} role 'user' | 'assistant' (any other value is rendered with assistant styling)
    * @param {string|null} text initial text; null = streaming message (the bubble is deferred until the first body text appears;
    *   shown immediately when images are attached)
-   * @param {object|null} opts { id: string node id (for edit highlighting / positioning), versions: Array<{id: string, active: boolean}> fork version list,
+   * @param {object|null} opts { id: string node id (for edit highlighting / positioning), versions: Array<{id: string, active: boolean, preview: string}> fork version list,
    *   images: Array<string> image data URLs carried by the message (paste order, user messages only) }
    * @returns {{ update: function, thinkUpdate: function, thinkDone: function, finalize: function, usage: function }} message handle (see methods below)
    */
@@ -860,7 +864,7 @@
    * When opts.versions has more than one entry, a fork version switcher is attached (a compression record can also be a fork point).
    * @param {string|null} text full summary text initially; null = streaming (the record is in the "compressing context…" state)
    * @param {object|null} opts { id: string node id, count: number messages compressed away (shown on the record row),
-   *   versions: Array<{id: string, active: boolean}> fork version list }
+   *   versions: Array<{id: string, active: boolean, preview: string}> fork version list }
    * @returns {{ update: function, finalize: function, usage: function, thinkUpdate: function, thinkDone: function }}
    *   message handle (interface aligned with addMessage; think* are no-ops)
    */
@@ -977,11 +981,12 @@
   };
 
   /**
-   * Action area below a message: fork version switcher (shown when there is more than 1 version) + edit button (user messages only).
+   * Action area below a message: fork version switcher (shown when there is more than 1 version; the "n versions" label
+   * opens the version management panel with per-version preview and delete) + edit button (user messages only).
    * Compression records (role='summary') may only carry a version switcher and have no edit button.
    * @param {Element} msg the .msg container
    * @param {string} role 'user' | 'assistant' | 'summary' (any other value is treated with assistant styling)
-   * @param {object|null} opts { id: string, versions: Array<{id, active}> } (see addMessage)
+   * @param {object|null} opts { id: string, versions: Array<{id, active, preview}> } (see addMessage)
    * @returns {void} adds nothing when there is no fork and the message is not editable
    */
   function appendMessageMeta(msg, role, opts) {
@@ -993,9 +998,17 @@
     var meta = make('div', 'msg-meta');
     if (hasForks) {
       var forks = make('div', 'forks');
-      var forksLabel = make('span', 'forks-label');
+      /* the label is a button: clicking it toggles the version management panel (preview / delete versions) */
+      var forksLabel = make('button', 'forks-label');
+      forksLabel.type = 'button';
       /* the version count is always > 1 here (hasForks condition), so English needs no singular variant */
       SSC.I18n.bind(forksLabel, 'versionsLabel', [opts.versions.length]);
+      SSC.I18n.bind(forksLabel, 'versionsMenuTitle', null, 'title');
+      forksLabel.addEventListener('click', function () {
+        /* "n versions" label: toggle this fork node's version panel (clicking it again closes the panel) */
+        if (versionMenuAnchor === forksLabel) closeVersionMenu();
+        else openVersionMenu(forksLabel, opts.versions);
+      });
       forks.appendChild(forksLabel);
       /* one switch button per version (numbered 1..n, the current version highlighted) */
       opts.versions.forEach(function (v, idx) {
@@ -1750,6 +1763,11 @@
     sessionMenu.hidden = true;
     container.appendChild(sessionMenu);
 
+    /* fork version management panel: fixed positioning (same pattern as the session menu), mounted at the top level of the container */
+    versionMenu = make('div', 'version-menu');
+    versionMenu.hidden = true;
+    container.appendChild(versionMenu);
+
     /* Menu close logic: a click outside both the menu and its anchor (the document capture phase runs before other click
        handlers), Esc, a window resize, or a sidebar list scroll (which detaches the menu from its anchor) */
     document.addEventListener('click', function (e) {
@@ -1766,11 +1784,96 @@
     window.addEventListener('resize', function () {
       /* the menu position becomes invalid after a viewport resize: just close */
       closeSessionMenu();
+      closeVersionMenu();
     });
     sessionListEl.addEventListener('scroll', function () {
       /* the menu detaches from its anchor while the sidebar scrolls: close */
       closeSessionMenu();
     }, true);
+
+    /* version panel close logic: a click outside both the panel and its anchor label, Esc, a viewport resize, or a
+       chat-area scroll (which moves the anchor away from the panel) */
+    document.addEventListener('click', function (e) {
+      /* the click landed outside the panel and not on the anchor label: close */
+      if (versionMenuAnchor === null) return;
+      if (versionMenu.contains(e.target)) return;
+      if (versionMenuAnchor.contains(e.target)) return;
+      closeVersionMenu();
+    }, true);
+    document.addEventListener('keydown', function (e) {
+      /* Esc: close */
+      if (versionMenuAnchor !== null && e.key === 'Escape') closeVersionMenu();
+    });
+    messagesEl.addEventListener('scroll', function () {
+      /* the panel detaches from its anchor while the chat scrolls: close */
+      closeVersionMenu();
+    }, true);
+  }
+
+  /* ---------- Fork version management panel (opened by the "n versions" label of a fork node) ---------- */
+
+  /**
+   * Open the fork version management panel of a fork node: one row per version (number + one-line content preview);
+   * the currently shown version carries a "Current" badge and no delete button, every other version has one (App
+   * shows the confirmation dialog and performs the deletion). Positioned fixed below the anchor label, centered on
+   * it and clamped into the viewport; flipped upwards when there is not enough room below.
+   * @param {Element} anchor the "n versions" label button (positioning anchor)
+   * @param {Array<{id: string, preview: string, active: boolean}>} versions version list (creation time ascending)
+   * @returns {void}
+   */
+  function openVersionMenu(anchor, versions) {
+    closeVersionMenu(); /* reset the state before rebuilding (a different node's panel may be open) */
+    versionMenuAnchor = anchor;
+    versionMenu.innerHTML = '';
+
+    var header = make('div', 'version-menu-header');
+    SSC.I18n.bind(header, 'versionsLabel', [versions.length]);
+    versionMenu.appendChild(header);
+
+    versions.forEach(function (v, idx) {
+      /* one row per version: number + content preview; the current version shows a badge instead of a delete button */
+      var row = make('div', 'version-menu-item' + (v.active ? ' active' : ''));
+      row.appendChild(make('span', 'version-menu-num', String(idx + 1)));
+      row.appendChild(make('span', 'version-menu-preview', v.preview || ''));
+      if (v.active) {
+        var badge = make('span', 'version-menu-current');
+        SSC.I18n.bind(badge, 'versionMenuCurrent');
+        SSC.I18n.bind(badge, 'versionMenuCurrentTitle', null, 'title');
+        row.appendChild(badge);
+      } else {
+        var del = make('button', 'version-menu-del');
+        del.type = 'button';
+        SSC.I18n.bind(del, 'versionMenuDelete');
+        SSC.I18n.bind(del, 'versionMenuDeleteTitle', null, 'title');
+        del.addEventListener('click', function () {
+          /* delete button: close the panel first (its anchor is about to be re-rendered), then let App confirm and delete */
+          closeVersionMenu();
+          if (handlers.onDeleteVersion) handlers.onDeleteVersion(v.id);
+        });
+        row.appendChild(del);
+      }
+      versionMenu.appendChild(row);
+    });
+
+    versionMenu.hidden = false;
+    var r = anchor.getBoundingClientRect();
+    var mw = versionMenu.offsetWidth;
+    var mh = versionMenu.offsetHeight;
+    var left = Math.max(6, Math.min(r.left, window.innerWidth - mw - 6));
+    var top = r.bottom + 4;
+    if (top + mh > window.innerHeight - 6) top = Math.max(6, r.top - mh - 4);
+    versionMenu.style.left = left + 'px';
+    versionMenu.style.top = top + 'px';
+  }
+
+  /**
+   * Close the fork version management panel (idempotent).
+   * @returns {void}
+   */
+  function closeVersionMenu() {
+    if (versionMenuAnchor === null) return;
+    versionMenuAnchor = null;
+    if (versionMenu) versionMenu.hidden = true;
   }
 
   /**

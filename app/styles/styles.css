@@ -1708,9 +1708,99 @@ html[data-theme="dark"] .github-btn .github-icon--dark {
   gap: 4px;
 }
 
+/* "n versions" label: a button opening the version management panel (hover feedback keeps it discoverable) */
 .forks-label {
+  border: none;
+  background: none;
+  padding: 1px 5px;
+  border-radius: 6px;
   font-size: 0.75rem;
   color: var(--ssc-text-faint);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.forks-label:hover {
+  color: var(--ssc-text);
+  background: var(--ssc-hover);
+}
+
+/* fork version management panel (opened by the "n versions" label; fixed positioning, same pattern as the session menu) */
+.version-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 240px;
+  max-width: 340px;
+  padding: 5px;
+  background: var(--ssc-surface);
+  border: 1px solid var(--ssc-border);
+  border-radius: 12px;
+  box-shadow: var(--ssc-shadow-pop);
+  animation: ssc-pop-in 0.14s ease-out;
+}
+
+.version-menu-header {
+  padding: 6px 10px 4px;
+  font-size: 0.75rem;
+  color: var(--ssc-text-faint);
+}
+
+.version-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+/* the currently shown version: subtle highlight so it is told apart from the deletable ones */
+.version-menu-item.active {
+  background: var(--ssc-hover);
+}
+
+.version-menu-num {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--ssc-text-muted);
+}
+
+.version-menu-preview {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.82rem;
+  color: var(--ssc-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.version-menu-current {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  background: var(--ssc-accent);
+  color: var(--ssc-on-accent);
+  cursor: default;
+}
+
+.version-menu-del {
+  flex: none;
+  border: 1px solid var(--ssc-danger-border);
+  background: none;
+  color: var(--ssc-error);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  padding: 1px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.version-menu-del:hover {
+  background: var(--ssc-error-bg);
 }
 
 .fork-btn {
